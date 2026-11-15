@@ -54,8 +54,8 @@ def week_name(start_utc):
 
 
 def activity_events(db):
-    """One frame per activity with columns user_id, t (when it happened) and row_time
-    (when the row became visible in the data). Covers every user in the tables."""
+    """One frame per activity with columns user_id, repo_id, t (when it happened) and
+    row_time (when the row became visible in the data). Covers every user in the tables."""
     pr, iss = db["PullRequests"], db["Issues"]
     issues = iss[~iss["is_pull_request"].astype(bool)]
     spec = {
@@ -68,7 +68,8 @@ def activity_events(db):
     }
     out = {}
     for act, (df, ucol, tcol, rcol) in spec.items():
-        e = pd.DataFrame({"user_id": df[ucol], "t": df[tcol], "row_time": df[rcol]})
+        e = pd.DataFrame({"user_id": df[ucol], "repo_id": df["repo_id"], "t": df[tcol],
+                          "row_time": df[rcol]})
         e = e.dropna(subset=["user_id", "t"])
         e["user_id"] = e["user_id"].astype("int64")
         out[act] = e.reset_index(drop=True)

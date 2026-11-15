@@ -40,7 +40,23 @@ python -m src.baseline --test --fallback --out outputs/test_baseline_fallback.cs
 
 # 4. Score the baselines on past weeks with the course's scoring
 python -m src.validate --first 2026-09-06 --last 2026-11-08
+
+# 5. Validate the model against the baseline on past weeks (each week: train only on
+#    weeks that end before it), with the ablations used in the report
+python -m src.model --validate --first 2026-09-20 --last 2026-11-08 \
+    --features full no_relational no_temporal
+
+# 6. Feature-group importance on a held-out week
+python -m src.analysis --week 2026-10-04
+
+# 7. Final output: train on every complete week and predict the test week
+python -m src.model --test --out output_{studentID}.csv
+python scripts/evaluate.py --pred output_{studentID}.csv --input submission/test_input.csv
 ```
+
+Install the requirements first: `pip install -r requirements.txt` (Python 3.9+; Graphviz
+is only needed to redraw the schema graph). Training is deterministic (fixed seed); the
+final run takes a few minutes on a laptop.
 
 - `src/common.py`: loads the tables; defines the weeks, the 6 activities and when each
   row becomes visible; detects days where GH Archive is missing an activity.
@@ -51,12 +67,23 @@ python -m src.validate --first 2026-09-06 --last 2026-11-08
   recent week that has the activity's data when the last week is missing it.
 - `src/validate.py`: runs both baselines on each past week and writes
   `outputs/validation/scores.csv`, using `scores()` from `scripts/evaluate.py`.
+- `src/features.py`: about 120 features per user at a prediction time t, from rows visible
+  before t only: the user's own activity over 1 to 8 weeks, recency and decayed counts,
+  activity per week in which GH Archive has data, the activity of other users in the
+  user's repositories, owned repositories, open PRs and issues, feedback received, and how
+  much data GH Archive captured recently.
+- `src/model.py`: one gradient-boosted tree classifier (scikit-learn) per activity, trained
+  on (user, week) examples from the weeks in which GH Archive has that activity's data.
+  The number of users predicted 1 is a ratio, tuned on held-out weeks, of the users active
+  in the last week with data, so it adapts to how much GH Archive captured.
+- `src/analysis.py`: drop in ROC AUC when each feature group is shuffled.
 
 This repository contains:
 
 ```
 assignment2/
 +-- README.md                  # download, build the tables, submit
++-- requirements.txt           # Python packages
 +-- SCHEMA.md                  # every column, explained
 +-- scripts/
 |   +-- preprocess.py          # builds the 8 tables from GH Archive
@@ -68,7 +95,10 @@ assignment2/
 |   +-- common.py              # tables, weeks, activities, missing-data check
 |   +-- make_labels.py         # answers of a week
 |   +-- baseline.py            # copy-last-week baseline
-|   +-- validate.py            # scores on past weeks
+|   +-- validate.py            # scores of the baselines on past weeks
+|   +-- features.py            # temporal and relational features of each user
+|   +-- model.py               # per-activity gradient-boosted trees, validation, test output
+|   +-- analysis.py            # feature-group importance
 +-- docs/
 |   +-- schema_graph.png/.pdf/.svg/.dot  # schema graph: 8 tables, PKs, FKs (Question 1)
 +-- submission/
