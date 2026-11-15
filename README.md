@@ -21,6 +21,37 @@ other GH Archive event types and no other websites.
 
 This data is used for educational purposes within this course only.
 
+## How to run our pipeline
+
+Run every command from the repository root. Times in the tables are UTC; a week starts on
+Sunday 00:00 Taiwan time, like the test week (2026-11-22 to 11-29).
+
+```bash
+# 1. Download the GH Archive hour files and build the 8 tables (see Data Source)
+scripts/download_gharchive.sh 2026-08-01 2026-11-20 data/gharchive 16
+python scripts/preprocess.py --raw data/gharchive --out data/processed
+
+# 2. Answers of a past week (output format), plus the activities with missing data
+python -m src.make_labels --week 2026-09-27
+
+# 3. Copy-last-week baseline for a past week, or for the test week
+python -m src.baseline --week 2026-09-27
+python -m src.baseline --test --fallback --out outputs/test_baseline_fallback.csv
+
+# 4. Score the baselines on past weeks with the course's scoring
+python -m src.validate --first 2026-09-06 --last 2026-11-08
+```
+
+- `src/common.py`: loads the tables; defines the weeks, the 6 activities and when each
+  row becomes visible; detects days where GH Archive is missing an activity.
+- `src/make_labels.py`: which users did each activity during a week. Activities whose
+  data is missing that week are written to a `.skip.txt` file and not scored.
+- `src/baseline.py`: predicts 1 if the user did the activity in the 7 days before the
+  week, using only rows visible before the week starts. `--fallback` copies the most
+  recent week that has the activity's data when the last week is missing it.
+- `src/validate.py`: runs both baselines on each past week and writes
+  `outputs/validation/scores.csv`, using `scores()` from `scripts/evaluate.py`.
+
 This repository contains:
 
 ```
@@ -33,6 +64,11 @@ assignment2/
 |   +-- schema_graph.py        # draws the schema graph (docs/schema_graph.*) from SCHEMA.md
 |   +-- evaluate.py            # checks the format, computes the score
 |   +-- cohort.txt             # contains 9,000 anonymized user IDs (read by preprocess.py)
++-- src/
+|   +-- common.py              # tables, weeks, activities, missing-data check
+|   +-- make_labels.py         # answers of a week
+|   +-- baseline.py            # copy-last-week baseline
+|   +-- validate.py            # scores on past weeks
 +-- docs/
 |   +-- schema_graph.png/.pdf/.svg/.dot  # schema graph: 8 tables, PKs, FKs (Question 1)
 +-- submission/

@@ -5,3 +5,6 @@ __pycache__/
 
 # course material, not for the public repo
 *Assignment 2*.pdf
+
+# generated predictions, answers and scores
+outputs/
