@@ -1,0 +1,609 @@
+"""Figures for the slides, saved as PNG files in docs/figures/.
+
+Usage:
+    python -m src.figures [--out docs/figures] [--week 2026-10-04] [--no-models]
+
+Data figures come straight from the 8 tables. Result figures read the validation scores
+written by `src.model --validate` and the group importance written by `src.analysis`;
+a figure whose input file is missing is skipped with a message. Model figures (ROC, loss
+per boosting round, decision-rule stability, training-weeks curve) train extra models and
+take a few minutes; --no-models skips them.
+"""
+import argparse
+import subprocess
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.patches import Patch
+from sklearn.metrics import log_loss, roc_auc_score, roc_curve
+
+from src.common import ACTIVITIES, ROOT, TAIWAN_OFFSET, TEST_WEEK_START, WEEK, parse_week, week_coverage, week_name
+from src.model import (Data, active_count, best_count, best_threshold, make_model,
+                       training_weeks)
+
+# Colors (validated categorical order, light surface)
+INK, INK2, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#8a8984", "#e4e3df", "#fcfcfb"
+BLUE, ORANGE, AQUA, YELLOW, MAGENTA, GREEN = "#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300"
+GRAY_FILL = "#d6d5d0"
+SEQ = LinearSegmentedColormap.from_list("blue", ["#f4f8fd", "#cde2fb", "#86b6ef", "#3987e5", "#1c5cab", "#0d366b"])
+LABEL = {"open_pr": "Open PR", "open_issue": "Open issue", "issue_comment": "Issue comment",
+         "pr_review": "PR review", "pr_review_comment": "PR review comment", "push": "Push"}
+MODEL, BASE = "model_full_rank", "copy_last_week"
+FAR = pd.Timestamp("2100-01-01")
+
+plt.rcParams.update({
+    "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
+    "font.size": 12, "axes.titlesize": 13, "axes.titleweight": "bold", "axes.titlelocation": "left",
+    "axes.labelcolor": INK2, "axes.edgecolor": MUTED, "xtick.color": INK2, "ytick.color": INK2,
+    "text.color": INK, "axes.spines.top": False, "axes.spines.right": False,
+    "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.8, "axes.axisbelow": True,
+    "legend.frameon": False, "lines.linewidth": 2, "figure.dpi": 100,
+})
+
+
+def save(fig, out, name):
+    fig.savefig(out / f"{name}.png", dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    print(f"  wrote {name}.png")
+
+
+def weeks_in_data(data):
+    """Complete weeks (UTC starts) inside the downloaded period."""
+    first = parse_week("2026-08-02")
+    last_day = data.cov.index.max()  # Taiwan day of the last data hour
+    weeks, w = [], first
+    while w + WEEK <= last_day - TAIWAN_OFFSET:
+        weeks.append(w)
+        w += WEEK
+    return weeks
+
+
+def active_sets(data, weeks):
+    """{activity: {week: set of cohort users active}}, using every row of the tables."""
+    out = {a: {} for a in ACTIVITIES}
+    for w in weeks:
+        lab = data.labels(w, FAR)
+        for a in ACTIVITIES:
+            out[a][w] = set(lab.index[lab[a].to_numpy() == 1])
+    return out
+
+
+# ---------------------------------------------------------------- data figures
+
+def fig_coverage(data, out):
+    """Daily event count relative to the median day, per activity (GH Archive gaps)."""
+    cov = data.cov.iloc[1:-1]   # first and last Taiwan days are partial
+    ratio = pd.DataFrame({a: cov[a + "_n"] / cov[a + "_n"].median() for a in ACTIVITIES}).T
+    fig, ax = plt.subplots(figsize=(14, 3.6))
+    im = ax.imshow(np.clip(ratio.to_numpy(), 0, 3), aspect="auto", cmap=SEQ, vmin=0, vmax=3,
+                   interpolation="nearest")
+    missing = ~cov[ACTIVITIES].T.to_numpy()
+    ys, xs = np.nonzero(missing)
+    ax.scatter(xs, ys, marker="x", s=14, color=ORANGE, linewidths=1.2, label="counted as missing")
+    ax.set_yticks(range(len(ACTIVITIES)), [LABEL[a] for a in ACTIVITIES])
+    days = ratio.columns
+    ticks = [i for i, d in enumerate(days) if d.weekday() == 6]
+    ax.set_xticks(ticks, [days[i].strftime("%b %d") for i in ticks], rotation=60, ha="right", fontsize=9)
+    ax.grid(False)
+    ax.set_title("GH Archive coverage: events per day relative to the median day (Taiwan days)")
+    cb = fig.colorbar(im, ax=ax, fraction=0.025, pad=0.01)
+    cb.set_label("× median day (capped at 3)")
+    ax.legend(loc="lower right", bbox_to_anchor=(1, 1.0), fontsize=10, handletextpad=0.2)
+    save(fig, out, "coverage_heatmap")
+
+
+def fig_weekly_volume(data, weeks, out):
+    fig, axes = plt.subplots(2, 3, figsize=(14, 6.5), sharex=True)
+    for ax, a in zip(axes.flat, ACTIVITIES):
+        e = data.events[a]
+        n = [((e["t"] >= w) & (e["t"] < w + WEEK)).sum() for w in weeks]
+        ok = [week_coverage(data.cov, w)[a] for w in weeks]
+        x = np.arange(len(weeks))
+        ax.bar(x, n, width=0.8, color=[BLUE if c else GRAY_FILL for c in ok], edgecolor=SURFACE, linewidth=1)
+        ax.set_title(LABEL[a])
+        ax.grid(axis="x", visible=False)
+        ax.set_xticks(x[::2], [week_name(w)[5:] for w in weeks[::2]], rotation=60, ha="right", fontsize=9)
+    for ax in axes[:, 0]:
+        ax.set_ylabel("events per week")
+    fig.legend(handles=[Patch(color=BLUE, label="week with data"),
+                        Patch(color=GRAY_FILL, label="week missing data (not used for training or scoring)")],
+               loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.04))
+    fig.suptitle("Weekly event counts per activity: GH Archive volume swings by up to 10×",
+                 x=0.01, ha="left", fontweight="bold", fontsize=14)
+    fig.tight_layout()
+    save(fig, out, "weekly_volume")
+
+
+def fig_timeline(data, out):
+    """Expanding-window split: train on weeks before V, tune the ratio on 4 held-out weeks."""
+    first = parse_week("2026-08-09")
+    rows = [("Validate Sep 20", parse_week("2026-09-20")), ("Validate Oct 18", parse_week("2026-10-18")),
+            ("Validate Nov 08", parse_week("2026-11-08")), ("Test Nov 22", TEST_WEEK_START)]
+    all_weeks = []
+    w = first
+    while w <= TEST_WEEK_START:
+        all_weeks.append(w)
+        w += WEEK
+    fig, ax = plt.subplots(figsize=(14, 3.4))
+    for i, (name, v) in enumerate(rows):
+        train = [w for w in training_weeks(v) if week_coverage(data.cov, w)["open_pr"]]
+        held = set(train[-4:])
+        for j, w in enumerate(all_weeks):
+            if w == v:
+                c = ORANGE
+            elif w in held:
+                c = AQUA
+            elif w in train:
+                c = BLUE
+            else:
+                continue
+            ax.add_patch(plt.Rectangle((j + 0.06, i - 0.36), 0.88, 0.72, color=c, linewidth=0))
+    end = (data.cov.index.max() - TAIWAN_OFFSET)
+    end_x = (end - first) / WEEK
+    ax.axvline(end_x, color=INK2, linestyle="--", linewidth=1.2)
+    ax.text(end_x + 0.1, -0.45, "data so far", color=INK2, fontsize=10, va="top")
+    ax.set_xlim(0, len(all_weeks))
+    ax.set_ylim(len(rows) - 0.5, -0.5)
+    ax.set_yticks(range(len(rows)), [r[0] for r in rows])
+    ax.set_xticks(np.arange(len(all_weeks)) + 0.5, [week_name(w)[5:] for w in all_weeks],
+                  rotation=60, ha="right", fontsize=9)
+    ax.grid(False)
+    ax.spines["left"].set_visible(False)
+    ax.tick_params(left=False)
+    ax.set_title("Time-based split (weeks start Sunday 00:00 Taiwan time; open PR shown, "
+                 "weeks without data differ per activity)", fontsize=12)
+    ax.legend(handles=[Patch(color=BLUE, label="training weeks"),
+                       Patch(color=AQUA, label="also held out once to tune the decision ratio"),
+                       Patch(color=ORANGE, label="week predicted")],
+              loc="upper left", bbox_to_anchor=(0, -0.42), ncol=3, fontsize=10)
+    save(fig, out, "time_split")
+
+
+def fig_persistence(data, act_sets, n_users, out, max_lag=8):
+    fig, axes = plt.subplots(2, 3, figsize=(14, 6.5), sharex=True)
+    for ax, a in zip(axes.flat, ACTIVITIES):
+        weeks = [w for w in act_sets[a] if week_coverage(data.cov, w)[a]]
+        base = np.mean([len(act_sets[a][w]) / n_users for w in weeks])
+        lags, probs = [], []
+        for k in range(1, max_lag + 1):
+            num = den = 0
+            for w in weeks:
+                v = w + k * WEEK
+                if v in act_sets[a] and week_coverage(data.cov, v)[a]:
+                    num += len(act_sets[a][w] & act_sets[a][v])
+                    den += len(act_sets[a][w])
+            if den:
+                lags.append(k); probs.append(num / den)
+        ax.plot(lags, probs, color=BLUE, marker="o", markersize=7)
+        ax.axhline(base, color=ORANGE, linestyle="--", linewidth=1.5)
+        ax.set_ylim(0, max(probs + [base]) * 1.15)
+        ax.set_title(LABEL[a])
+        ax.annotate(f"{probs[0]:.0%}", (lags[0], probs[0]), textcoords="offset points", xytext=(8, 4), fontsize=10)
+    for ax in axes[1]:
+        ax.set_xlabel("weeks later")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("P(active again)")
+    fig.legend(handles=[plt.Line2D([], [], color=BLUE, marker="o", label="active in week w and again k weeks later"),
+                        plt.Line2D([], [], color=ORANGE, linestyle="--", label="any user in a given week")],
+               loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.04))
+    fig.suptitle("Activity persists but fades: recent weeks carry most of the signal",
+                 x=0.01, ha="left", fontweight="bold", fontsize=14)
+    fig.tight_layout()
+    save(fig, out, "persistence")
+
+
+def fig_cooccurrence(data, act_sets, out):
+    """P(column activity | row activity) in the same user-week, over weeks covering both."""
+    m = np.full((6, 6), np.nan)
+    for i, a in enumerate(ACTIVITIES):
+        for j, b in enumerate(ACTIVITIES):
+            if i == j:
+                continue
+            num = den = 0
+            for w in act_sets[a]:
+                if week_coverage(data.cov, w)[a] and week_coverage(data.cov, w)[b]:
+                    num += len(act_sets[a][w] & act_sets[b][w])
+                    den += len(act_sets[a][w])
+            m[i, j] = num / den if den else np.nan
+    fig, ax = plt.subplots(figsize=(8.5, 7))
+    im = ax.imshow(m, cmap=SEQ, vmin=0, vmax=1)
+    for i in range(6):
+        for j in range(6):
+            if not np.isnan(m[i, j]):
+                ax.text(j, i, f"{m[i, j]:.0%}", ha="center", va="center", fontsize=11,
+                        color="white" if m[i, j] > 0.55 else INK)
+    names = [LABEL[a] for a in ACTIVITIES]
+    ax.set_xticks(range(6), names, rotation=35, ha="right")
+    ax.set_yticks(range(6), names)
+    ax.set_xlabel("…also did this activity the same week")
+    ax.set_ylabel("Users who did this activity…")
+    ax.grid(False)
+    ax.set_title("Activities across tables happen together")
+    fig.colorbar(im, ax=ax, fraction=0.04, pad=0.02, format=lambda v, _: f"{v:.0%}")
+    save(fig, out, "cooccurrence")
+
+
+def fig_relational(data, out):
+    """User–repository graph built from all 6 activity tables (cohort users only)."""
+    pairs = pd.concat([e[["user_id", "repo_id"]] for e in data.events.values()]).dropna()
+    pairs = pairs[pairs["user_id"].isin(data.cohort)].drop_duplicates()
+    repos_per_user = pairs.groupby("user_id").size()
+    users_per_repo = pairs.groupby("repo_id").size()
+    shared = pairs[pairs["repo_id"].isin(users_per_repo[users_per_repo > 1].index)]
+    co = shared.merge(shared, on="repo_id")
+    co = co[co["user_id_x"] != co["user_id_y"]].groupby("user_id_x")["user_id_y"].nunique()
+    co = co.reindex(repos_per_user.index, fill_value=0)
+
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6))
+    specs = [(repos_per_user, "repositories per cohort user", BLUE),
+             (users_per_repo, "cohort users per repository", AQUA),
+             (co, "co-workers per cohort user\n(other cohort users in a shared repo)", ORANGE)]
+    edges = [(0, 0, "0"), (1, 1, "1"), (2, 2, "2"), (3, 5, "3–5"), (6, 10, "6–10"),
+             (11, 50, "11–50"), (51, 10**9, "51+")]
+    for ax, (s, name, c) in zip(axes, specs):
+        bins = [(lo, hi, lab) for lo, hi, lab in edges if not (lo == 0 and s.min() > 0) and lo <= s.max()]
+        n = [int(((s >= lo) & (s <= hi)).sum()) for lo, hi, _ in bins]
+        x = np.arange(len(bins))
+        bars = ax.bar(x, n, width=0.8, color=c, edgecolor=SURFACE, linewidth=2)
+        for b, v in zip(bars, n):
+            if v:
+                ax.text(b.get_x() + b.get_width() / 2, v * 1.15, f"{v:,}", ha="center", fontsize=9, color=INK2)
+        ax.set_xticks(x, [lab for *_, lab in bins])
+        ax.set_yscale("log")
+        ax.set_ylim(0.8, max(n) * 4)
+        ax.set_xlabel(name)
+        ax.grid(axis="x", visible=False)
+        ax.text(0.97, 0.95, f"median {s.median():.0f}\nmax {s.max():.0f}", transform=ax.transAxes,
+                ha="right", va="top", fontsize=10, color=INK2)
+    axes[0].set_ylabel("count (log scale)")
+    fig.suptitle(f"User–repository graph from the 6 activity tables: {len(repos_per_user):,} users, "
+                 f"{len(users_per_repo):,} repositories, {(co > 0).mean():.0%} of users share a repository",
+                 x=0.01, ha="left", fontweight="bold", fontsize=13)
+    fig.tight_layout()
+    save(fig, out, "relational_graph")
+
+
+# ---------------------------------------------------------------- result figures
+
+def read_scores(path):
+    if not path.exists():
+        print(f"  skipped: {path} not found (run src.model --validate first)")
+        return None
+    return pd.read_csv(path)
+
+
+def fig_validation(out, path):
+    df = read_scores(path)
+    if df is None:
+        return
+    pv = df.pivot(index="week", columns="method", values="score") * 100
+    fig, ax = plt.subplots(figsize=(11, 4.8))
+    x = np.arange(len(pv))
+    for col, c, name in [(BASE, ORANGE, "copy last week (baseline)"), (MODEL, BLUE, "our model")]:
+        ax.plot(x, pv[col], color=c, marker="o", markersize=8, label=f"{name}: mean {pv[col].mean():.1f}")
+    ax.set_xticks(x, [w[5:] for w in pv.index])
+    ax.set_xlabel("validation week (Taiwan date of its Sunday)")
+    ax.set_ylabel("score = (macro-F1 + micro-F1) / 2, %")
+    wins = int((pv[MODEL] > pv[BASE]).sum())
+    ax.set_title(f"Model vs baseline on 8 held-out weeks: model wins {wins} of {len(pv)}")
+    ax.legend(loc="upper right")
+    save(fig, out, "validation_weekly")
+
+
+def fig_per_activity(out, path):
+    df = read_scores(path)
+    if df is None:
+        return
+    mean = df.groupby("method")[ACTIVITIES].mean() * 100
+    n = df[df["method"] == MODEL][ACTIVITIES].notna().sum()
+    fig, ax = plt.subplots(figsize=(11, 4.8))
+    x = np.arange(len(ACTIVITIES))
+    for k, (col, c, name) in enumerate([(BASE, ORANGE, "copy last week (baseline)"), (MODEL, BLUE, "our model")]):
+        bars = ax.bar(x + (k - 0.5) * 0.38, mean.loc[col], width=0.36, color=c, label=name,
+                      edgecolor=SURFACE, linewidth=2)
+        for b, v in zip(bars, mean.loc[col]):
+            ax.text(b.get_x() + b.get_width() / 2, v + 0.6, f"{v:.1f}", ha="center", fontsize=9, color=INK2)
+    ax.set_xticks(x, [f"{LABEL[a]}\n({n[a]} weeks)" for a in ACTIVITIES])
+    ax.set_ylabel("mean F1 over scored weeks, %")
+    ax.grid(axis="x", visible=False)
+    ax.set_title("F1 per activity (push is scored only on weeks with push data)")
+    ax.legend(loc="upper left")
+    save(fig, out, "per_activity")
+
+
+def dot_plot(out, name, title, items, baseline=None):
+    fig, ax = plt.subplots(figsize=(10, 0.7 * len(items) + 1.6))
+    y = np.arange(len(items))[::-1]
+    for yi, (label, v, c) in zip(y, items):
+        ax.plot([v], [yi], "o", color=c, markersize=11)
+        ax.text(v + 0.12, yi, f"{v:.1f}", va="center", fontsize=11)
+    ax.set_yticks(y, [i[0] for i in items])
+    lo, hi = min(i[1] for i in items), max(i[1] for i in items)
+    ax.set_xlim(lo - 1, hi + 1)
+    ax.set_ylim(-0.6, len(items) - 0.4)
+    ax.set_xlabel("mean score over 8 validation weeks, % (axis does not start at 0)")
+    ax.grid(axis="y", visible=False)
+    ax.set_title(title)
+    save(fig, out, name)
+
+
+def fig_decision_rules(out, path):
+    df = read_scores(path)
+    if df is None:
+        return
+    m = df.groupby("method")["score"].mean() * 100
+    dot_plot(out, "decision_rules", "Choosing who to predict as active: rank rule wins", [
+        ("Copy last week (baseline)", m[BASE], ORANGE),
+        ("Probability cutoff tuned on 1 week", m["model_full_week"], MUTED),
+        ("Probability cutoff pooled over 4 weeks", m["model_full_lowo"], MUTED),
+        ("Top r × users active last covered week", m["model_full_rank"], BLUE)])
+
+
+def fig_ablation(out, path):
+    df = read_scores(path)
+    if df is None:
+        return
+    m = df.groupby("method")["score"].mean() * 100
+    dot_plot(out, "ablation", "Ablation: removing feature groups", [
+        ("All features", m["model_full"], BLUE),
+        ("Without relational features", m["model_no_relational"], AQUA),
+        ("Without temporal features", m["model_no_temporal"], MAGENTA),
+        ("Copy last week (baseline)", m[BASE], ORANGE)])
+
+
+def fig_group_importance(out, analysis_dir):
+    files = sorted(analysis_dir.glob("group_importance_*.csv"))
+    if not files:
+        print(f"  skipped: no group importance in {analysis_dir} (run src.analysis first)")
+        return
+    t = pd.read_csv(files[-1], index_col=0)
+    auc = t.loc["(AUC with all features)"]
+    t = t.drop(index=["(AUC with all features)"])
+    t = t.loc[t.max(axis=1).sort_values(ascending=False).index]
+    fig, ax = plt.subplots(figsize=(11, 6.5))
+    v = t.to_numpy()
+    im = ax.imshow(np.clip(v, 0, None), cmap=SEQ, aspect="auto", vmin=0, vmax=max(v.max(), 0.01))
+    for i in range(v.shape[0]):
+        for j in range(v.shape[1]):
+            ax.text(j, i, f"{0 if abs(v[i, j]) < 5e-4 else v[i, j]:.3f}", ha="center", va="center", fontsize=9,
+                    color="white" if v[i, j] > 0.55 * v.max() else INK)
+    ax.set_xticks(range(len(t.columns)), [f"{LABEL[a]}\nAUC {auc[a]:.2f}" for a in t.columns], fontsize=10)
+    ax.set_yticks(range(len(t)), t.index)
+    ax.grid(False)
+    week = files[-1].stem.split("_")[-1]
+    ax.set_title(f"Feature-group importance: ROC AUC drop when a group is shuffled (week {week})")
+    fig.text(0.01, -0.02, "GH Archive coverage features are equal for every user within a week, so shuffling "
+             "them inside one week cannot change the ranking; their role is to align weeks during training.",
+             fontsize=10, color=INK2)
+    fig.colorbar(im, ax=ax, fraction=0.03, pad=0.02)
+    save(fig, out, "group_importance")
+
+
+# ---------------------------------------------------------------- model figures
+
+def stack(data, weeks, act, cutoff, cols):
+    X = pd.concat([data.features(w)[cols] for w in weeks])
+    y = np.concatenate([data.labels(w, cutoff)[act].to_numpy() for w in weeks])
+    return X, y
+
+
+def fig_model_curves(data, t, out):
+    """ROC curves and log loss per boosting round on week t, model trained on earlier weeks."""
+    cols = list(data.features(t).columns)
+    X_t = data.features(t)[cols]
+    truth = data.labels(t, FAR)
+    roc_fig, roc_axes = plt.subplots(2, 3, figsize=(13, 8.4))
+    loss_fig, loss_axes = plt.subplots(2, 3, figsize=(14, 7))
+    for k, a in enumerate(ACTIVITIES):
+        ax_r, ax_l = roc_axes.flat[k], loss_axes.flat[k]
+        ax_r.set_title(LABEL[a]); ax_l.set_title(LABEL[a])
+        if not week_coverage(data.cov, t)[a]:
+            for ax in (ax_r, ax_l):
+                ax.text(0.5, 0.5, "no data this week", ha="center", transform=ax.transAxes, color=MUTED)
+            continue
+        weeks = [w for w in training_weeks(t) if week_coverage(data.cov, w)[a]]
+        X, y = stack(data, weeks, a, t, cols)
+        model = make_model().fit(X, y)
+        y_t = truth[a].to_numpy()
+        p = model.predict_proba(X_t)[:, 1]
+        fpr, tpr, _ = roc_curve(y_t, p)
+        ax_r.plot([0, 1], [0, 1], color=MUTED, linestyle="--", linewidth=1)
+        ax_r.plot(fpr, tpr, color=BLUE)
+        ax_r.text(0.97, 0.05, f"AUC {roc_auc_score(y_t, p):.3f}", ha="right", transform=ax_r.transAxes)
+        ax_r.set_aspect("equal")
+        tr = [log_loss(y, s[:, 1]) for s in model.staged_predict_proba(X)]
+        te = [log_loss(y_t, s[:, 1]) for s in model.staged_predict_proba(X_t)]
+        it = np.arange(1, len(tr) + 1)
+        ax_l.plot(it, tr, color=BLUE, label="training weeks")
+        ax_l.plot(it, te, color=ORANGE, label=f"held-out week {week_name(t)[5:]}")
+    for ax in roc_axes[1]:
+        ax.set_xlabel("false positive rate")
+    for ax in roc_axes[:, 0]:
+        ax.set_ylabel("true positive rate")
+    roc_fig.suptitle(f"ROC curves on held-out week {week_name(t)} (trained on earlier weeks only)",
+                     x=0.01, ha="left", fontweight="bold", fontsize=14)
+    roc_fig.tight_layout()
+    save(roc_fig, out, "roc_curves")
+    for ax in loss_axes[1]:
+        ax.set_xlabel("boosting round")
+    for ax in loss_axes[:, 0]:
+        ax.set_ylabel("log loss")
+    loss_axes.flat[0].legend(loc="upper right", fontsize=10)
+    loss_fig.suptitle("Training curves: log loss per boosting round",
+                      x=0.01, ha="left", fontweight="bold", fontsize=14)
+    loss_fig.tight_layout()
+    save(loss_fig, out, "training_curves")
+
+
+def fig_training_weeks(data, t, out):
+    """Held-out AUC on week t when training on only the k most recent covered weeks."""
+    cols = list(data.features(t).columns)
+    X_t = data.features(t)[cols]
+    truth = data.labels(t, FAR)
+    fig, axes = plt.subplots(2, 3, figsize=(14, 6.5), sharex=True)
+    for ax, a in zip(axes.flat, ACTIVITIES):
+        ax.set_title(LABEL[a])
+        if not week_coverage(data.cov, t)[a]:
+            continue
+        weeks = [w for w in training_weeks(t) if week_coverage(data.cov, w)[a]]
+        ks, aucs = [], []
+        for k in range(1, len(weeks) + 1):
+            X, y = stack(data, weeks[-k:], a, t, cols)
+            if not y.sum():
+                continue
+            p = make_model().fit(X, y).predict_proba(X_t)[:, 1]
+            ks.append(k); aucs.append(roc_auc_score(truth[a], p))
+        ax.plot(ks, aucs, color=BLUE, marker="o", markersize=7)
+    for ax in axes[1]:
+        ax.set_xlabel("number of most recent weeks used for training")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("ROC AUC")
+    fig.suptitle(f"Held-out AUC peaks with the 4 to 5 most recent weeks (week {week_name(t)}, axes zoomed)",
+                 x=0.01, ha="left", fontweight="bold", fontsize=14)
+    fig.tight_layout()
+    save(fig, out, "training_weeks")
+
+
+def fig_rule_stability(data, out, first="2026-09-20", last="2026-11-08"):
+    """Per validation week: best probability cutoff vs best count / users active last week."""
+    rows = []
+    v = parse_week(first)
+    while v <= parse_week(last):
+        cols = list(data.features(v).columns)
+        truth = data.labels(v, FAR)
+        for a in ACTIVITIES:
+            if not week_coverage(data.cov, v)[a]:
+                continue
+            weeks = [w for w in training_weeks(v) if week_coverage(data.cov, w)[a]]
+            X, y = stack(data, weeks, a, v, cols)
+            p = make_model().fit(X, y).predict_proba(data.features(v)[cols])[:, 1]
+            y_v = truth[a].to_numpy()
+            active = active_count(data, a, v, data.cohort)
+            rows.append({"week": week_name(v), "activity": a, "threshold": best_threshold(y_v, p),
+                         "ratio": best_count(y_v, p) / active if active else np.nan})
+        v += WEEK
+    df = pd.DataFrame(rows)
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    colors = dict(zip(ACTIVITIES, [BLUE, ORANGE, AQUA, YELLOW, MAGENTA, GREEN]))
+    for a in ACTIVITIES:
+        d = df[df["activity"] == a]
+        x = [w[5:] for w in d["week"]]
+        axes[0].plot(x, d["threshold"], color=colors[a], marker="o", markersize=7, label=LABEL[a])
+        axes[1].plot(x, d["ratio"], color=colors[a], marker="o", markersize=7, label=LABEL[a])
+    spread = lambda c: (df.groupby("activity")[c].std() / df.groupby("activity")[c].mean()).mean()
+    axes[0].set_title(f"Best probability cutoff (relative spread {spread('threshold'):.0%})")
+    axes[1].set_title(f"Best count ÷ users active last week (relative spread {spread('ratio'):.0%})")
+    axes[0].set_ylabel("value that maximizes F1 on that week")
+    for ax in axes:
+        ax.set_xlabel("validation week")
+        ax.set_ylim(0, None)
+    axes[1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5))
+    fig.suptitle("Best decision value per week: both are noisy; the ratio moves somewhat less and scales with data volume",
+                 x=0.01, ha="left", fontweight="bold", fontsize=14)
+    fig.tight_layout()
+    save(fig, out, "rule_stability")
+    df.to_csv(out / "rule_stability.csv", index=False)
+
+
+# ---------------------------------------------------------------- pipeline diagram
+
+PIPELINE = r"""
+digraph pipeline {
+  graph [rankdir=TB, bgcolor="#fcfcfb", fontname="Helvetica", nodesep=0.5, ranksep=0.4, pad=0.3, newrank=true];
+  node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=13, color="#8a8984",
+         fillcolor="#ffffff", fontcolor="#0b0b0b", margin="0.18,0.10", penwidth=1.2];
+  edge  [color="#52514e", penwidth=1.4, arrowsize=0.8];
+
+  raw   [label="GH Archive\nhourly JSON\n2026-08-01 → 11-21", fillcolor="#cde2fb"];
+  pre   [label="preprocess.py\ncohort users\nanonymized"];
+  db    [label="8 Parquet tables\nUsers, Repositories, PRs, Issues,\nComments, Reviews, Review comments, Pushes", fillcolor="#cde2fb"];
+  ev    [label="activity events\n(user, repo, time, row time)\none stream per activity"];
+  cov   [label="coverage check\nday count < 0.2 × median\n→ day missing"];
+  feat  [label="features at time t\nonly rows seen before t\n119 per user", fillcolor="#fde3d8"];
+  sub   [shape=plaintext, style="", label=<
+    <table border="0" cellborder="1" cellspacing="0" cellpadding="5" color="#8a8984" bgcolor="#ffffff">
+      <tr><td align="left"><b>own temporal</b>: counts 7–56 d, recency, decay, active days</td></tr>
+      <tr><td align="left"><b>coverage-aware</b>: rate per covered week, GH Archive volume</td></tr>
+      <tr><td align="left"><b>relational</b>: repos, co-workers, owned repos, open PRs, feedback</td></tr>
+    </table>>];
+  ex    [label="user-week examples\nlabel = active in [w, w+7d)\ncovered weeks only"];
+  gbt   [label="6 gradient-boosted\ntree classifiers\n(one per activity)", fillcolor="#fde3d8"];
+  rank  [label="rank rule\npredict top r × users\nactive last covered week\nr tuned on 4 held-out weeks"];
+  outp  [label="output CSV\n4,465 users × 6 activities", fillcolor="#cde2fb"];
+  val   [label="time-based validation\n8 weeks Sep 20 → Nov 8\n(macro-F1 + micro-F1) / 2", style="rounded,dashed", fillcolor="#fcfcfb"];
+
+  raw -> pre -> db;
+  db -> ev;
+  ev -> cov;
+  ev -> feat;
+  cov -> feat;
+  feat -> sub [arrowhead=none, style=dotted];
+  feat -> ex;
+  cov -> ex [style=dashed, constraint=false];
+  ex -> gbt -> rank;
+  rank -> outp;
+  rank -> val [style=dashed];
+  {rank=same; raw; pre; db}
+  {rank=same; ev; cov}
+  {rank=same; feat; sub}
+  {rank=same; ex; gbt; rank}
+  {rank=same; outp; val}
+}
+"""
+
+
+def fig_pipeline(out):
+    dot = out / "pipeline.dot"
+    dot.write_text(PIPELINE)
+    try:
+        subprocess.run(["dot", "-Tpng", "-Gdpi=200", str(dot), "-o", str(out / "pipeline.png")], check=True)
+        print("  wrote pipeline.png")
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        print("  skipped pipeline.png: Graphviz `dot` not found (pipeline.dot was written)")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--out", default=str(ROOT / "docs" / "figures"))
+    ap.add_argument("--week", default="2026-10-04", help="held-out week for ROC and training curves")
+    ap.add_argument("--rules", default=str(ROOT / "outputs" / "exp_threshold" / "model_scores.csv"))
+    ap.add_argument("--ablation", default=str(ROOT / "outputs" / "exp_ablation" / "model_scores.csv"))
+    ap.add_argument("--analysis", default=str(ROOT / "outputs" / "analysis"))
+    ap.add_argument("--no-models", action="store_true", help="skip figures that train models")
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    print("pipeline")
+    fig_pipeline(out)
+    print("data figures")
+    data = Data()
+    weeks = weeks_in_data(data)
+    sets = active_sets(data, weeks)
+    fig_coverage(data, out)
+    fig_weekly_volume(data, weeks, out)
+    fig_timeline(data, out)
+    fig_persistence(data, sets, len(data.cohort), out)
+    fig_cooccurrence(data, sets, out)
+    fig_relational(data, out)
+    print("result figures")
+    fig_validation(out, Path(args.rules))
+    fig_per_activity(out, Path(args.rules))
+    fig_decision_rules(out, Path(args.rules))
+    fig_ablation(out, Path(args.ablation))
+    fig_group_importance(out, Path(args.analysis))
+    if not args.no_models:
+        print("model figures (trains extra models, a few minutes)")
+        t = parse_week(args.week)
+        fig_model_curves(data, t, out)
+        fig_training_weeks(data, t, out)
+        fig_rule_stability(data, out)
+
+
+if __name__ == "__main__":
+    main()

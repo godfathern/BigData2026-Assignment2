@@ -1,0 +1,42 @@
+
+digraph pipeline {
+  graph [rankdir=TB, bgcolor="#fcfcfb", fontname="Helvetica", nodesep=0.5, ranksep=0.4, pad=0.3, newrank=true];
+  node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=13, color="#8a8984",
+         fillcolor="#ffffff", fontcolor="#0b0b0b", margin="0.18,0.10", penwidth=1.2];
+  edge  [color="#52514e", penwidth=1.4, arrowsize=0.8];
+
+  raw   [label="GH Archive\nhourly JSON\n2026-08-01 → 11-21", fillcolor="#cde2fb"];
+  pre   [label="preprocess.py\ncohort users\nanonymized"];
+  db    [label="8 Parquet tables\nUsers, Repositories, PRs, Issues,\nComments, Reviews, Review comments, Pushes", fillcolor="#cde2fb"];
+  ev    [label="activity events\n(user, repo, time, row time)\none stream per activity"];
+  cov   [label="coverage check\nday count < 0.2 × median\n→ day missing"];
+  feat  [label="features at time t\nonly rows seen before t\n119 per user", fillcolor="#fde3d8"];
+  sub   [shape=plaintext, style="", label=<
+    <table border="0" cellborder="1" cellspacing="0" cellpadding="5" color="#8a8984" bgcolor="#ffffff">
+      <tr><td align="left"><b>own temporal</b>: counts 7–56 d, recency, decay, active days</td></tr>
+      <tr><td align="left"><b>coverage-aware</b>: rate per covered week, GH Archive volume</td></tr>
+      <tr><td align="left"><b>relational</b>: repos, co-workers, owned repos, open PRs, feedback</td></tr>
+    </table>>];
+  ex    [label="user-week examples\nlabel = active in [w, w+7d)\ncovered weeks only"];
+  gbt   [label="6 gradient-boosted\ntree classifiers\n(one per activity)", fillcolor="#fde3d8"];
+  rank  [label="rank rule\npredict top r × users\nactive last covered week\nr tuned on 4 held-out weeks"];
+  outp  [label="output CSV\n4,465 users × 6 activities", fillcolor="#cde2fb"];
+  val   [label="time-based validation\n8 weeks Sep 20 → Nov 8\n(macro-F1 + micro-F1) / 2", style="rounded,dashed", fillcolor="#fcfcfb"];
+
+  raw -> pre -> db;
+  db -> ev;
+  ev -> cov;
+  ev -> feat;
+  cov -> feat;
+  feat -> sub [arrowhead=none, style=dotted];
+  feat -> ex;
+  cov -> ex [style=dashed, constraint=false];
+  ex -> gbt -> rank;
+  rank -> outp;
+  rank -> val [style=dashed];
+  {rank=same; raw; pre; db}
+  {rank=same; ev; cov}
+  {rank=same; feat; sub}
+  {rank=same; ex; gbt; rank}
+  {rank=same; outp; val}
+}

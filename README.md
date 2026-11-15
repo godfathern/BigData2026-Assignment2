@@ -42,12 +42,17 @@ python -m src.baseline --test --fallback --out outputs/test_baseline_fallback.cs
 python -m src.validate --first 2026-09-06 --last 2026-11-08
 
 # 5. Validate the model against the baseline on past weeks (each week: train only on
-#    weeks that end before it), with the ablations used in the report
+#    weeks that end before it): the three decision rules, then the ablations (~30 min)
 python -m src.model --validate --first 2026-09-20 --last 2026-11-08 \
-    --features full no_relational no_temporal
+    --threshold week lowo rank --out outputs/exp_threshold
+python -m src.model --validate --first 2026-09-20 --last 2026-11-08 \
+    --features full no_relational no_temporal --out outputs/exp_ablation
 
 # 6. Feature-group importance on a held-out week
 python -m src.analysis --week 2026-10-04
+
+# 6b. Figures for the slides, saved in docs/figures/ (~5 min; --no-models: ~10 s)
+python -m src.figures
 
 # 7. Final output: train on every complete week and predict the test week
 python -m src.model --test --out output_{studentID}.csv
@@ -55,7 +60,7 @@ python scripts/evaluate.py --pred output_{studentID}.csv --input submission/test
 ```
 
 Install the requirements first: `pip install -r requirements.txt` (Python 3.9+; Graphviz
-is only needed to redraw the schema graph). Training is deterministic (fixed seed); the
+is only needed to draw the schema graph and the pipeline diagram). Training is deterministic (fixed seed); the
 final run takes a few minutes on a laptop.
 
 - `src/common.py`: loads the tables; defines the weeks, the 6 activities and when each
@@ -77,6 +82,11 @@ final run takes a few minutes on a laptop.
   The number of users predicted 1 is a ratio, tuned on held-out weeks, of the users active
   in the last week with data, so it adapts to how much GH Archive captured.
 - `src/analysis.py`: drop in ROC AUC when each feature group is shuffled.
+- `src/figures.py`: every chart of the slides as PNG files in `docs/figures/`: GH Archive
+  coverage, weekly volume, the time-based split, how long activity persists, which
+  activities happen together, the user-repository graph, model vs baseline per week and
+  per activity, decision rules, ablations, feature-group importance, ROC curves, log loss
+  per boosting round, AUC vs number of training weeks, and the pipeline diagram.
 
 This repository contains:
 
@@ -99,8 +109,10 @@ assignment2/
 |   +-- features.py            # temporal and relational features of each user
 |   +-- model.py               # per-activity gradient-boosted trees, validation, test output
 |   +-- analysis.py            # feature-group importance
+|   +-- figures.py             # charts for the slides
 +-- docs/
 |   +-- schema_graph.png/.pdf/.svg/.dot  # schema graph: 8 tables, PKs, FKs (Question 1)
+|   +-- figures/               # charts written by src/figures.py
 +-- submission/
     +-- test_input.csv         # official test users
     +-- sample_submission.csv  # example output in the correct format
