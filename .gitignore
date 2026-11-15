@@ -8,3 +8,9 @@ __pycache__/
 
 # generated predictions, answers and scores
 outputs/
+
+# presenter script, kept local
+report/video_script.md
+# prediction file, submitted on E3
+output_*.csv
+report/*_notes.pptx

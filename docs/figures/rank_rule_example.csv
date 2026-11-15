@@ -1,0 +1,2 @@
+week,activity,train_weeks,ratio,active_last_week,k,true_positives,f1,best_k,n_users,auc,baseline_prediction,n_trees
+2026-11-08,open_pr,12,1.0055382513220255,364,366,136,0.39592430858806404,289,4465,0.822813300617039,-2.2999537378856636,200

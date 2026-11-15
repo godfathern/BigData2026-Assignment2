@@ -510,6 +510,166 @@ def fig_rule_stability(data, out, first="2026-09-20", last="2026-11-08"):
     df.to_csv(out / "rule_stability.csv", index=False)
 
 
+# ---------------------------------------------------------------- model-explanation figures
+
+def fig_windows(out):
+    """What the model sees at prediction time t: feature windows, decay weight, label week."""
+    fig, ax = plt.subplots(figsize=(13, 5))
+    ax.set_xlim(-60, 12)
+    ax.set_ylim(0, 6)
+    ax.axvspan(0, 7, color="#fde3d8", zorder=0)
+    ax.text(3.5, 1.4, "label\nweek\n[t, t+7d)", ha="center", va="center", fontsize=10, color=INK)
+    ax.axvline(0, color=INK, linewidth=2)
+    ax.text(-0.6, 5.75, "prediction time t (Sunday 00:00 Taiwan)", ha="right", fontsize=11, color=INK)
+    for i, w in enumerate([56, 28, 14, 7]):
+        y = 0.3 + i * 0.55
+        ax.add_patch(plt.Rectangle((-w, y), w, 0.4, color=BLUE, alpha=0.35 + 0.15 * i, linewidth=0))
+        ax.text(-w - 0.6, y + 0.2, f"count in last {w} d", ha="right", va="center", fontsize=10, color=INK)
+    d = np.linspace(-60, 0, 300)
+    ax.plot(d, 2.8 + 1.2 * np.exp(-np.log(2) * (-d) / 7), color=ORANGE)
+    ax.text(-59, 3.2, "decayed count: each event weighted by 0.5^(age / 7 days)", fontsize=10, color=INK2)
+    ax.plot([-9], [4.55], "o", color=GREEN, markersize=9)
+    ax.text(-10, 4.55, "event before t, its row seen before t: used", ha="right", va="center", fontsize=10)
+    ax.plot([-3], [5.1], "X", color=ORANGE, markersize=10)
+    ax.text(-4, 5.1, "event before t, but its row appears after t: not used", ha="right", va="center", fontsize=10)
+    ax.set_yticks([])
+    ax.spines["left"].set_visible(False)
+    ax.grid(False)
+    ax.set_xticks(range(-56, 8, 7))
+    ax.set_xlabel("days relative to the prediction time t")
+    ax.set_title("What the model may see at time t: only rows whose row time is before t")
+    save(fig, out, "time_windows")
+
+
+RELATIONAL_JOINS = r"""
+digraph joins {
+  graph [rankdir=LR, bgcolor="#fcfcfb", fontname="Helvetica", nodesep=0.3, ranksep=0.5, pad=0.2];
+  node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, color="#8a8984",
+         fillcolor="#ffffff", fontcolor="#0b0b0b", margin="0.14,0.07"];
+  edge  [color="#52514e", penwidth=1.3, arrowsize=0.7, fontname="Helvetica", fontsize=10, fontcolor="#52514e"];
+  u     [label="Users\n(user u)", fillcolor="#cde2fb"];
+  act   [label="u's events in 6 tables\nPullRequests · Issues · IssueComments\nPRReviews · PRReviewComments · Pushes"];
+  repo  [label="Repositories", fillcolor="#cde2fb"];
+  oth   [label="other users' events\nin the same repositories"];
+  own   [label="Repositories owned by u"];
+  mine  [label="u's PRs and issues"];
+  fb    [label="comments and reviews\nby others on them"];
+  f1 [shape=note, fillcolor="#fde3d8", label="repos worked in (all, 28 d)"];
+  f2 [shape=note, fillcolor="#fde3d8", label="others' activity in u's repos (7 d)\nper activity, max repo, active co-workers"];
+  f3 [shape=note, fillcolor="#fde3d8", label="owned repos, others' activity there (7 d)"];
+  f4 [shape=note, fillcolor="#fde3d8", label="open PRs / issues (56 d), merged PRs (28 d)\nassigned open issues"];
+  f5 [shape=note, fillcolor="#fde3d8", label="feedback received (7 d, 28 d)"];
+  u -> act [label="author_id / reviewer_id / user_id"];
+  act -> repo [label="repo_id"];
+  repo -> oth [label="repo_id (reverse)"];
+  u -> own [label="login = owner_login"];
+  u -> mine [label="author_id, assignee_id"];
+  mine -> fb [label="issue_id / pr_id (reverse)"];
+  repo -> f1 [style=dotted, arrowhead=none];
+  oth -> f2 [style=dotted, arrowhead=none];
+  own -> f3 [style=dotted, arrowhead=none];
+  mine -> f4 [style=dotted, arrowhead=none];
+  fb -> f5 [style=dotted, arrowhead=none];
+  {rank=same; repo; own; mine}
+  {rank=same; oth; fb}
+}
+"""
+
+
+def fig_relational_joins(out):
+    dot = out / "relational_joins.dot"
+    dot.write_text(RELATIONAL_JOINS)
+    try:
+        subprocess.run(["dot", "-Tpng", "-Gdpi=200", str(dot), "-o", str(out / "relational_joins.png")], check=True)
+        print("  wrote relational_joins.png")
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        print("  skipped relational_joins.png: Graphviz `dot` not found")
+
+
+def fig_tree_and_rank(data, out, week="2026-11-08", act="open_pr"):
+    """A real tree of the trained model, the rank rule on a real week, and example rows."""
+    from src.common import load_users
+    from src.model import fit_activity
+    v = parse_week(week)
+    cols = list(data.features(v).columns)
+    model, rule, n_weeks = fit_activity(data, act, training_weeks(v), v, cols, "rank")
+    rows = np.array([data.to_row.get(g, -1) for g in load_users()])
+    X_v = data.features(v).reindex(rows)[cols]
+    y_v = data.labels(v, FAR).reindex(rows)[act].fillna(0).to_numpy().astype(int)
+    p = model.predict_proba(X_v)[:, 1]
+    active = active_count(data, act, v, rows)
+    k = int(round(rule[1] * active))
+    k_best = best_count(y_v, p)
+
+    # 1. the first tree, top 3 levels
+    nodes = model._predictors[0][0].nodes
+    lines = ['digraph tree {', 'graph [bgcolor="#fcfcfb", pad=0.2, nodesep=0.2, ranksep=0.35];',
+             'node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, color="#8a8984", fillcolor="#ffffff"];',
+             'edge [color="#52514e", fontname="Helvetica", fontsize=10, fontcolor="#52514e", arrowsize=0.7];']
+
+    def walk(i, depth):
+        n = nodes[i]
+        if n["is_leaf"]:
+            lines.append(f'n{i} [fillcolor="#fde3d8", label="leaf: {n["value"]:+.3f}\\n{n["count"]:,} examples"];')
+            return
+        if depth == 3:
+            lines.append(f'n{i} [style="rounded,dashed", label="… deeper splits\\n{n["count"]:,} examples"];')
+            return
+        name = cols[n["feature_idx"]]
+        miss = " (or never)" if n["missing_go_to_left"] and name.startswith("own_days_since") else ""
+        lines.append(f'n{i} [fillcolor="#cde2fb", label="{name}\\n≤ {n["num_threshold"]:.2f}{miss}\\n{n["count"]:,} examples"];')
+        for child, lab in ((n["left"], "yes"), (n["right"], "no")):
+            walk(child, depth + 1)
+            lines.append(f'n{i} -> n{child} [label="{lab}"];')
+    walk(0, 0)
+    lines.append("}")
+    dot = out / "tree_example.dot"
+    dot.write_text("\n".join(lines))
+    subprocess.run(["dot", "-Tpng", "-Gdpi=200", str(dot), "-o", str(out / "tree_example.png")], check=True)
+    print("  wrote tree_example.png")
+
+    # 2. the rank rule on this week
+    order = np.argsort(-p)
+    top = min(len(p), max(3 * k, 1200))
+    fig, ax = plt.subplots(figsize=(12, 4.6))
+    x = np.arange(top)
+    pos = y_v[order][:top] == 1
+    ax.plot(x, p[order][:top], color=MUTED, linewidth=2, label="predicted probability")
+    ax.vlines(x[pos], -0.09, -0.02, color=BLUE, linewidth=0.8, label="user was active that week")
+    ax.axvline(k, color=ORANGE, linewidth=2)
+    ax.set_ylim(-0.1, 1)
+    tp = int(y_v[order][:k].sum())
+    f1 = 2 * tp / (k + y_v.sum())
+    ax.text(k + 10, 0.95, f"predict the top k = r × A = {rule[1]:.2f} × {active} = {k} users\n"
+            f"{tp} of them were active, F1 = {f1:.1%}\n"
+            f"(best cut in hindsight that week: k = {k_best})", fontsize=11, va="top")
+    ax.set_xlabel(f"test users sorted by predicted probability (first {top} of {len(p):,} shown)")
+    ax.set_ylabel(f"P({LABEL[act].lower()} next week)")
+    ax.set_title(f"Rank rule on validation week {week} ({LABEL[act]}); A = users active in the last week with data")
+    ax.legend(loc="center right")
+    save(fig, out, "rank_rule_example")
+
+    # 3. example user-week rows (features the slide shows, the probability and the label)
+    show = [f"own_n_{act}_7d", f"own_days_since_{act}", f"own_decay_{act}", f"own_active_weeks_{act}_8w",
+            "rel_n_repos_28d", "rel_others_all_in_my_repos_7d"]
+    ex = X_v[show].copy()
+    ex["p"] = p
+    ex["label"] = y_v
+    ex["rank"] = np.argsort(np.argsort(-p)) + 1
+    pick = []
+    for lo, hi, lab in [(1, k, 1), (1, k, 0), (k + 1, 3 * k, 1), (3 * k, len(p), 0)]:
+        c = ex[(ex["rank"] >= lo) & (ex["rank"] <= hi) & (ex["label"] == lab)]
+        if len(c):
+            pick.append(c.sort_values("rank").iloc[len(c) // 4])
+    ex = pd.DataFrame(pick)
+    ex.round(3).to_csv(out / "example_rows.csv")
+    pd.DataFrame([{"week": week, "activity": act, "train_weeks": n_weeks, "ratio": rule[1], "active_last_week": active,
+                   "k": k, "true_positives": tp, "f1": f1, "best_k": k_best, "n_users": len(p),
+                   "auc": roc_auc_score(y_v, p), "baseline_prediction": float(model._baseline_prediction.ravel()[0]),
+                   "n_trees": len(model._predictors)}]).to_csv(out / "rank_rule_example.csv", index=False)
+    print("  wrote example_rows.csv, rank_rule_example.csv")
+
+
 # ---------------------------------------------------------------- pipeline diagram
 
 PIPELINE = r"""
@@ -581,6 +741,8 @@ def main():
 
     print("pipeline")
     fig_pipeline(out)
+    fig_relational_joins(out)
+    fig_windows(out)
     print("data figures")
     data = Data()
     weeks = weeks_in_data(data)
@@ -603,6 +765,7 @@ def main():
         fig_model_curves(data, t, out)
         fig_training_weeks(data, t, out)
         fig_rule_stability(data, out)
+        fig_tree_and_rank(data, out)
 
 
 if __name__ == "__main__":

@@ -14,9 +14,9 @@ downloaded from GH Archive with `scripts/download_gharchive.sh` and turned into 
 with the provided `scripts/preprocess.py`. No other data source is used: no GitHub API, no
 other GH Archive event types and no other websites.
 
-- **Period used:** GH Archive hours from 2026-08-01 00:00 UTC to 2026-11-20 23:00 UTC.
-  <!-- TODO: update the end hour after the final download before the deadline -->
-- **Download:** `scripts/download_gharchive.sh 2026-08-01 2026-11-20 data/gharchive 16`
+- **Period used:** GH Archive hours from 2026-08-01 00:00 UTC to 2026-11-14 20:00 UTC
+  (2,541 hourly files; the last hour file covers 20:00 to 20:59).
+- **Download:** `scripts/download_gharchive.sh 2026-08-01 2026-11-14 data/gharchive 16 20`
 - **Build the tables:** `python scripts/preprocess.py --raw data/gharchive --out data/processed`
 
 This data is used for educational purposes within this course only.
@@ -28,7 +28,7 @@ Sunday 00:00 Taiwan time, like the test week (2026-11-22 to 11-29).
 
 ```bash
 # 1. Download the GH Archive hour files and build the 8 tables (see Data Source)
-scripts/download_gharchive.sh 2026-08-01 2026-11-20 data/gharchive 16
+scripts/download_gharchive.sh 2026-08-01 2026-11-14 data/gharchive 16 20
 python scripts/preprocess.py --raw data/gharchive --out data/processed
 
 # 2. Answers of a past week (output format), plus the activities with missing data
@@ -55,8 +55,8 @@ python -m src.analysis --week 2026-10-04
 python -m src.figures
 
 # 7. Final output: train on every complete week and predict the test week
-python -m src.model --test --out output_{studentID}.csv
-python scripts/evaluate.py --pred output_{studentID}.csv --input submission/test_input.csv
+python -m src.model --test --out output_115550809.csv
+python scripts/evaluate.py --pred output_115550809.csv --input submission/test_input.csv
 ```
 
 Install the requirements first: `pip install -r requirements.txt` (Python 3.9+; Graphviz

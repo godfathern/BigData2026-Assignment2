@@ -1,0 +1,34 @@
+digraph tree {
+graph [bgcolor="#fcfcfb", pad=0.2, nodesep=0.2, ranksep=0.35];
+node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, color="#8a8984", fillcolor="#ffffff"];
+edge [color="#52514e", fontname="Helvetica", fontsize=10, fontcolor="#52514e", arrowsize=0.7];
+n0 [fillcolor="#cde2fb", label="own_decay_open_pr\n≤ 0.86\n70,572 examples"];
+n1 [fillcolor="#cde2fb", label="tot_n_28d\n≤ 8.00\n64,483 examples"];
+n2 [fillcolor="#cde2fb", label="cov_days_push_7d\n≤ 1.50\n53,365 examples"];
+n3 [style="rounded,dashed", label="… deeper splits\n4,489 examples"];
+n2 -> n3 [label="yes"];
+n6 [style="rounded,dashed", label="… deeper splits\n48,876 examples"];
+n2 -> n6 [label="no"];
+n1 -> n2 [label="yes"];
+n19 [fillcolor="#cde2fb", label="cov_covered_weeks_open_pr_8w\n≤ 4.50\n11,118 examples"];
+n20 [style="rounded,dashed", label="… deeper splits\n3,852 examples"];
+n19 -> n20 [label="yes"];
+n29 [style="rounded,dashed", label="… deeper splits\n7,266 examples"];
+n19 -> n29 [label="no"];
+n1 -> n19 [label="no"];
+n0 -> n1 [label="yes"];
+n36 [fillcolor="#cde2fb", label="own_decay_open_pr\n≤ 3.60\n6,089 examples"];
+n37 [fillcolor="#cde2fb", label="cov_weeks_since_covered_pr_review_comment\n≤ 1.50\n4,705 examples"];
+n38 [style="rounded,dashed", label="… deeper splits\n4,135 examples"];
+n37 -> n38 [label="yes"];
+n51 [style="rounded,dashed", label="… deeper splits\n570 examples"];
+n37 -> n51 [label="no"];
+n36 -> n37 [label="yes"];
+n54 [fillcolor="#cde2fb", label="own_days_since_open_pr\n≤ 0.88\n1,384 examples"];
+n55 [fillcolor="#fde3d8", label="leaf: +0.458\n577 examples"];
+n54 -> n55 [label="yes"];
+n56 [style="rounded,dashed", label="… deeper splits\n807 examples"];
+n54 -> n56 [label="no"];
+n36 -> n54 [label="no"];
+n0 -> n36 [label="no"];
+}
