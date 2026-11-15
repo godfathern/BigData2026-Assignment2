@@ -1,0 +1,7 @@
+data/
+__pycache__/
+*.pyc
+.DS_Store
+
+# course material, not for the public repo
+*Assignment 2*.pdf

@@ -6,6 +6,21 @@ In this assignment you predict what GitHub users will do in the coming week. For
 user, you predict which of 6 activities (opening a pull request, pushing code, and so on) the
 user will perform during the test week.
 
+## Data Source
+
+All data used in this project comes from [GH Archive](https://www.gharchive.org/), a public
+archive of GitHub events, available at https://www.gharchive.org/. The raw hourly files are
+downloaded from GH Archive with `scripts/download_gharchive.sh` and turned into the 8 tables
+with the provided `scripts/preprocess.py`. No other data source is used: no GitHub API, no
+other GH Archive event types and no other websites.
+
+- **Period used:** GH Archive hours from 2026-08-01 00:00 UTC to 2026-11-20 23:00 UTC.
+  <!-- TODO: update the end hour after the final download before the deadline -->
+- **Download:** `scripts/download_gharchive.sh 2026-08-01 2026-11-20 data/gharchive 16`
+- **Build the tables:** `python scripts/preprocess.py --raw data/gharchive --out data/processed`
+
+This data is used for educational purposes within this course only.
+
 This repository contains:
 
 ```
@@ -14,8 +29,12 @@ assignment2/
 +-- SCHEMA.md                  # every column, explained
 +-- scripts/
 |   +-- preprocess.py          # builds the 8 tables from GH Archive
+|   +-- download_gharchive.sh  # downloads the GH Archive hour files for a date range
+|   +-- schema_graph.py        # draws the schema graph (docs/schema_graph.*) from SCHEMA.md
 |   +-- evaluate.py            # checks the format, computes the score
 |   +-- cohort.txt             # contains 9,000 anonymized user IDs (read by preprocess.py)
++-- docs/
+|   +-- schema_graph.png/.pdf/.svg/.dot  # schema graph: 8 tables, PKs, FKs (Question 1)
 +-- submission/
     +-- test_input.csv         # official test users
     +-- sample_submission.csv  # example output in the correct format
