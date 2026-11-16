@@ -11,7 +11,10 @@ Usage:
 --validate: for each week V, train only on weeks that end before V (labels visible before V),
             predict V, and score with the course's scoring; the baseline is scored alongside.
 --test:     train on every complete week and predict the test week (2026-11-22, Taiwan time).
---features: full | no_relational | no_temporal (ablations for the report).
+--features: full | no_relational | no_temporal (ablations for the report); with --gnn DIR
+            also full_gnn | no_relational_gnn, which add the 16 GNN embedding columns
+            (src/gnn.py), and full_gnn_except_push (GNN columns for every activity but push).
+            Without _gnn in the name the GNN columns are never used.
 --threshold: week | lowo | rank, how the 0/1 decision is chosen (see fit_activity).
 """
 import argparse
@@ -39,7 +42,18 @@ def make_model():
         l2_regularization=1.0, early_stopping=False, random_state=SEED)
 
 
+def activity_feature_set(feature_set, act):
+    """full_gnn_except_push: the trees of push use the features without the GNN columns."""
+    if feature_set == "full_gnn_except_push":
+        return "full" if act == "push" else "full_gnn"
+    return feature_set
+
+
 def select_columns(columns, feature_set):
+    if feature_set.endswith("_gnn"):
+        base = select_columns([c for c in columns if not c.startswith("gnn_")], feature_set[:-4])
+        return base + [c for c in columns if c.startswith("gnn_")]
+    columns = [c for c in columns if not c.startswith("gnn_")]
     if feature_set == "full":
         return list(columns)
     if feature_set == "no_relational":
@@ -63,8 +77,9 @@ def best_threshold(y, p):
 class Data:
     """Tables, events, coverage and a cache of features per prediction time."""
 
-    def __init__(self, db_dir=None):
+    def __init__(self, db_dir=None, gnn_dir=None):
         self.db = load_db(db_dir) if db_dir else load_db()
+        self.gnn_dir = Path(gnn_dir) if gnn_dir else None
         self.events = activity_events(self.db)
         self.cov = daily_coverage(self.events, self.db)
         U = self.db["Users"]
@@ -74,7 +89,11 @@ class Data:
 
     def features(self, t):
         if t not in self._feat:
-            self._feat[t] = build_features(self.db, self.events, self.cov, self.cohort, t)
+            f = build_features(self.db, self.events, self.cov, self.cohort, t)
+            if self.gnn_dir is not None:   # frozen GNN embeddings of the week (src/gnn.py)
+                emb = pd.read_parquet(self.gnn_dir / "emb" / f"{week_name(t)}.parquet")
+                f = f.join(emb[[c for c in emb.columns if c.startswith("gnn_")]])
+            self._feat[t] = f
         return self._feat[t]
 
     def labels(self, week, visible_before):
@@ -162,11 +181,11 @@ def fit_activity(data, act, weeks, cutoff, cols, threshold_rule="rank", holdout_
 def fit_predict(data, t, github_ids, feature_set="full", threshold_rule="rank", verbose=False):
     """Train on every week that ends before t and predict the week starting at t."""
     weeks = training_weeks(t)
-    cols = select_columns(data.features(t).columns, feature_set)
     rows = np.array([data.to_row.get(g, -1) for g in github_ids])
-    X_t = data.features(t).reindex(rows)[cols]
     table, info = {}, {}
     for act in ACTIVITIES:
+        cols = select_columns(data.features(t).columns, activity_feature_set(feature_set, act))
+        X_t = data.features(t).reindex(rows)[cols]
         model, rule, n_weeks = fit_activity(data, act, weeks, t, cols, threshold_rule)
         if model is None:
             pred = np.zeros(len(rows), dtype=int)
@@ -231,13 +250,17 @@ def main():
     ap.add_argument("--first", default="2026-09-20")
     ap.add_argument("--last", default="2026-11-08")
     ap.add_argument("--features", nargs="+", default=["full"],
-                    choices=["full", "no_relational", "no_temporal"])
+                    choices=["full", "no_relational", "no_temporal", "full_gnn",
+                             "no_relational_gnn", "full_gnn_except_push"])
     ap.add_argument("--threshold", nargs="+", default=["rank"], choices=["week", "lowo", "rank"])
     ap.add_argument("--db", default=None)
+    ap.add_argument("--gnn", default=None, help="folder written by src.gnn --train")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     start = time.time()
-    data = Data(args.db)
+    if any("_gnn" in f for f in args.features) and not args.gnn:
+        ap.error("the _gnn feature sets need --gnn DIR")
+    data = Data(args.db, args.gnn)
     if args.validate:
         validate(data, args.first, args.last, args.features, Path(args.out or "outputs/validation"),
                  args.threshold)

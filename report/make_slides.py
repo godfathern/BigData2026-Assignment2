@@ -131,6 +131,20 @@ def main(skeleton, out_path):
     amean = abl.groupby("method")["score"].mean() * 100
     pv = val.pivot(index="week", columns="method", values="score")
     wins = int((pv["model_full_rank"] > pv["copy_last_week"]).sum())
+    gnn = pd.concat([pd.read_csv(ROOT / "outputs" / d / "model_scores.csv")
+                     for d in ("exp_ablation", "exp_gnn", "exp_gnn_mix")]).drop_duplicates(["week", "method"])
+    gmean = gnn.groupby("method")["score"].mean() * 100
+    gpv = gnn.pivot(index="week", columns="method", values="score") * 100
+    FINAL = "model_full_gnn_except_push"
+    fwins = int((gpv[FINAL] > gpv["copy_last_week"]).sum())
+    gwins = int((gpv[FINAL] > gpv["model_full"]).sum())
+    act_f1 = gnn.groupby("method")[["open_pr", "open_issue", "issue_comment", "pr_review",
+                                    "pr_review_comment", "push"]].mean() * 100
+    better = int((act_f1.loc[FINAL] > act_f1.loc["copy_last_week"]).sum())
+    gscores = pd.read_csv(ROOT / "outputs" / "gnn" / "gnn_scores.csv")
+    galone = gscores["score"].mean() * 100
+    import json
+    meta = json.loads((ROOT / "outputs" / "gnn" / "meta.json").read_text())
     ex = pd.read_csv(FIG / "example_rows.csv", index_col=0)
     rr = pd.read_csv(FIG / "rank_rule_example.csv").iloc[0]
 
@@ -194,49 +208,59 @@ def main(skeleton, out_path):
     ], size=11, bullets=False)
     text(sl, 5.15, 3.45, 4.4, 1.75, [
         ("19 relational features per user and week", {"bold": True, "color": NAVY, "size": 13}),
-        "Computed only from rows whose row time is before the prediction time t.",
-        "Known-only-later columns (closed_at, merged_at) are used only if they are before t, e.g. to decide "
-        "whether a PR is still open at t.",
+        "Each is a JOIN + AGGREGATION over the relational entity graph (Lecture 5): the hand-written "
+        "version of one GNN message-passing step, over paths of up to 4 hops.",
+        "Only rows seen before t.",
+        ("Next page: the same idea, learned by a GNN.", {"bold": True, "color": ORANGE}),
     ], size=11, fill=TINT)
 
-    # 5. Q2 evidence
+    # 5. Q2 GNN
     sl = s[4]
-    header(sl, "Observation: activities are linked, repositories are rarely shared")
-    image(sl, FIG / "cooccurrence.png", 0.45, TOP, h=4.05)
-    image(sl, FIG / "relational_graph.png", 5.35, TOP, w=4.2)
-    text(sl, 5.35, 2.5, 4.2, 2.7, [
-        "Same-week links: 64% of users who write a PR review comment also submit a PR review; "
-        "over 70% of users of any activity also push.",
-        "So one model per activity still uses all 6 tables: the features of every activity feed every model.",
-        "Only 11% of cohort users share a repository with another cohort user: the tables keep only the cohort's own "
-        "actions, so the user–repository graph is sparse.",
-    ], size=11, bullets=True)
+    header(sl, "Learned relations: a GNN on the relational entity graph (Lecture 5)")
+    image(sl, FIG / "gnn_architecture.png", 1.0, TOP, w=8.0)
+    text(sl, 0.45, 4.0, 2.95, 1.2, [
+        ("Graph at each week t", {"bold": True, "color": NAVY, "size": 12}),
+        f"Rows seen before t; actions of the last {meta['edge_window_days']} days become edges, "
+        "with their age as edge features (time encoding).",
+    ], size=10, fill=TINT)
+    text(sl, 3.52, 4.0, 2.95, 1.2, [
+        ("Message passing", {"bold": True, "color": NAVY, "size": 12}),
+        f"2 layers, both edge directions, mean over neighbors per relation, {meta['hidden']} numbers "
+        f"per node; {meta['parameters']:,} weights.",
+    ], size=10, fill=TINT)
+    text(sl, 6.6, 4.0, 2.95, 1.2, [
+        ("Training and use", {"bold": True, "color": NAVY, "size": 12}),
+        f"Trained on weeks Aug 9 – Sep 13 (6 activity outputs), then frozen. Each user's "
+        f"{meta['emb']} embedding numbers become extra tree features.",
+    ], size=10, fill=WARM)
+    text(sl, 0.45, 3.6, 9.1, 0.35, [("Users are split into 2 folds: a user's embedding comes from the model trained on the "
+                                      "other fold, so it never saw that user's labels.", {"size": 10, "color": MUTED})])
 
     # 6. Q2 result
     sl = s[5]
-    header(sl, "Result: relational features help a little, mostly through owned repositories")
-    image(sl, FIG / "group_importance.png", 0.45, TOP, w=6.1)
-    text(sl, 0.45, 3.78, 6.1, 0.25, [("AUC drop on held-out week Oct 4 when a feature group is shuffled "
-                                     "(3 repeats).", {"size": 9, "color": MUTED})])
-    stat(sl, 0.45, 4.15, 1.9, f"{amean['model_full']:.1f}", "mean score, all features")
-    stat(sl, 2.55, 4.15, 1.9, f"{amean['model_no_relational']:.1f}", "without relational", color=MUTED)
-    stat(sl, 4.65, 4.15, 1.9, "0.012", "AUC drop for PR review (owned repos)", color=ORANGE, fill=WARM)
-    text(sl, 6.8, TOP, 2.75, 4.0, [
-        "Scores are means over 8 held-out weeks of (macro-F1 + micro-F1) / 2, in %.",
-        "Owners review the PRs sent to their repositories, so owned repositories help PR-review prediction.",
-        "Repositories and co-workers lower comment and push AUC by 0.004–0.007.",
-        "Own activity (recency, decay) dominates; the relational signal is limited by the sparse graph.",
-    ], size=11, bullets=True)
+    header(sl, "Result: learned relations add more than hand-written joins")
+    image(sl, FIG / "gnn_results.png", 0.45, TOP, w=9.1)
+    st = [(f"{gmean['model_no_relational']:.1f}", "own + coverage features only", MUTED, TINT),
+          (f"{gmean['model_full']:.1f}", "+ 19 hand-written relational", NAVY, TINT),
+          (f"{gmean['model_no_relational_gnn']:.1f}", "+ 16 GNN numbers instead", NAVY, TINT),
+          (f"{gmean[FINAL]:.1f}", "+ both: final model", ORANGE, WARM)]
+    for i, (a, b, c, f) in enumerate(st):
+        stat(sl, 0.45 + i * 1.5, 3.75, 1.4, a, b, color=c, fill=f)
+    text(sl, 6.55, 3.7, 3.0, 1.55, [
+        f"Mean score, 8 held-out weeks. The final model beats the trees without GNN in {gwins} of 8 weeks.",
+        f"The GNN alone scores {galone:.1f}: frozen at Sep 13, it is useful as features, not as the model.",
+        "No GNN columns for push: they did not help push in validation.",
+    ], size=9, bullets=True)
 
     # 7. Q3 windows
     sl = s[6]
     image(sl, FIG / "time_windows.png", 0.45, TOP2 + 0.02, h=3.25)
     text(sl, 8.05, TOP2 + 0.1, 1.5, 3.1, [
-        ("One example", {"bold": True, "color": NAVY}),
-        "= (user, week).",
-        "Features at t = the week's start.",
-        "Label = did the user do the activity in [t, t+7d)?",
-        "Weeks start Sunday 00:00 Taiwan, like the test week.",
+        ("Training table", {"bold": True, "color": NAVY}),
+        "(entity = user, time t, label), as in Lecture 5.",
+        "t = week start, Sunday 00:00 Taiwan.",
+        "Label: activity in [t, t+7d)?",
+        "Point-in-time correct: only rows seen before t.",
     ], size=10, fill=TINT)
 
     # 8. Q3 temporal features
@@ -245,10 +269,10 @@ def main(skeleton, out_path):
     image(sl, FIG / "persistence.png", 0.45, TOP, w=5.7)
     text(sl, 6.35, TOP, 3.2, 3.0, [
         ("For each of the 6 activities", {"bold": True, "color": NAVY, "size": 12, "nobullet": True}),
-        "counts in the last 7, 14, 28, 56 days and lifetime",
+        "moving-window sums: last 7, 14, 28, 56 days, and lifetime",
         "days since the last event",
         "active days (28 d) and active weeks (8 w)",
-        "decayed count, half-life 7 days",
+        "exponential smoothing: decayed count, half-life 7 days",
         "events per week that has data, last week with data",
         "all activities together: 7 d, 28 d, number of types",
     ], size=11, bullets=True)
@@ -264,8 +288,8 @@ def main(skeleton, out_path):
     image(sl, FIG / "weekly_volume.png", 0.45, TOP, w=5.6)
     text(sl, 6.25, TOP, 3.3, 4.1, [
         ("1. Detect", {"bold": True, "color": NAVY, "nobullet": True}),
-        ("A day is missing if its count is under 0.2× the median day; a week is missing if more than 1 day is.",
-         {"nobullet": True}),
+        ("Anomaly detection on each daily count series: a day under 0.2× the median day is missing; a week is "
+         "missing if more than 1 day is.", {"nobullet": True}),
         ("2. Skip", {"bold": True, "color": NAVY, "nobullet": True}),
         ("Missing weeks are left out of training and scoring for that activity, so missing data is never "
          "learned as inactivity.", {"nobullet": True}),
@@ -294,7 +318,10 @@ def main(skeleton, out_path):
 
     # 11. Q4 framework
     sl = s[10]
-    image(sl, FIG / "pipeline.png", 0.45, TOP2, w=9.1)
+    image(sl, FIG / "pipeline.png", 0.95, TOP2, w=8.1)
+    text(sl, 0.45, 5.03, 9.1, 0.22, [("The cohort samples the GH Archive stream by user key, keeping every event of "
+                                      "9,000 users rather than a share of all events (Lecture 7).",
+                                      {"size": 9, "color": MUTED})])
 
     # 12. Q4 one prediction
     sl = s[11]
@@ -325,9 +352,10 @@ def main(skeleton, out_path):
                     run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF) if i == 0 else INK
             c.fill.solid()
             c.fill.fore_color.rgb = NAVY if i == 0 else (TINT if i % 2 else RGBColor(0xFF, 0xFF, 0xFF))
-    text(sl, 0.45, 3.2, 9.1, 0.3, [(f"Real test users on validation week {rr['week']} (6 of 119 features shown, "
+    text(sl, 0.45, 3.2, 9.1, 0.3, [(f"Real test users on validation week {rr['week']}, final model (6 of "
+                                    f"{int(rr['n_features'])} features shown, "
                                     "user ids are anonymized row numbers).", {"size": 9, "color": MUTED})])
-    steps = [("1  Features", "119 numbers per user at time t, from rows seen before t"),
+    steps = [("1  Features", "119 + 16 GNN numbers per user at time t, from rows seen before t"),
              ("2  Classifier", "one model per activity gives P(active next week)"),
              ("3  Rank", f"sort all {int(rr['n_users']):,} test users by P"),
              ("4  Decide", "predict 1 for the top k users (rank rule, page 14)")]
@@ -365,42 +393,48 @@ def main(skeleton, out_path):
          "4 weeks with data, each predicted by a model trained without it.", {"nobullet": True}),
         ("Effect", {"bold": True, "color": NAVY, "nobullet": True}),
         (f"Mean score {mean['model_full_rank']:.1f} vs {mean['model_full_lowo']:.1f} for the best probability "
-         f"cutoff and {mean['copy_last_week']:.1f} for the baseline.", {"nobullet": True}),
+         f"cutoff and {mean['copy_last_week']:.1f} for the baseline (rules compared on the trees without GNN).",
+         {"nobullet": True}),
     ], size=11)
 
     # 15. Q4 results
     sl = s[14]
-    header(sl, "Results on 8 held-out weeks: the model beats copy-last-week")
-    image(sl, FIG / "validation_weekly.png", 0.45, TOP, w=4.45)
-    image(sl, FIG / "per_activity.png", 5.1, TOP, w=4.45)
-    stats = [(f"{mean['model_full_rank']:.1f} vs {mean['copy_last_week']:.1f}", "mean score, model vs baseline"),
-             (f"{wins} of {len(pv)}", "weeks won by the model"),
-             ("0.82 – 0.89", "ROC AUC per activity (week Oct 4)"),
+    header(sl, "Results on 8 held-out weeks: the final model beats copy-last-week")
+    image(sl, FIG / "final_weekly.png", 0.45, TOP, w=4.45)
+    image(sl, FIG / "final_per_activity.png", 5.1, TOP, w=4.45)
+    stats = [(f"{gmean[FINAL]:.1f} vs {gmean['copy_last_week']:.1f}", "mean score, final model vs baseline"),
+             (f"{fwins} of {len(gpv)}", "weeks won against the baseline"),
+             (f"+{gmean[FINAL] - gmean['model_full']:.1f}", "from the GNN columns (vs trees without GNN)"),
              (f"−{amean['model_full'] - amean['model_no_temporal']:.1f} / −{amean['model_full'] - amean['model_no_relational']:.1f}",
-              "without temporal / relational features")]
+              "trees without temporal / relational features")]
     for i, (a, b) in enumerate(stats):
         stat(sl, 0.45 + i * 2.32, 4.25, 2.15, a, b)
     text(sl, 0.45, 3.4, 9.1, 0.7, [
         "Score = (macro-F1 + micro-F1) / 2 from the course's evaluate.py; activities without data in a week are skipped. "
-        "The model is worse than the baseline only on PR review comments (30.0 vs 31.5).",
+        f"The final model has a higher F1 than the baseline on {better} of 6 activities.",
     ], size=10, color=MUTED)
 
     # 16. summary
     sl = s[15]
     header(sl, "What worked, what limits the model, and how to reproduce it", tag="Summary")
     cards = [("What worked", ["Recency and decayed counts", "Learning only from weeks with data",
-                              "Rank rule that scales with data volume", "Strict time cut: rows seen before t"]),
+                              "Rank rule that scales with data volume",
+                              f"GNN embeddings as tree features (+{gmean[FINAL] - gmean['model_full']:.1f})"]),
              ("Limits", ["Sparse relational graph: tables hold only the cohort's own actions",
-                         "Push can only be validated up to the week of Oct 4", "Week-to-week noise from GH Archive volume"]),
-             ("Next steps", ["Fewer boosting rounds: held-out loss is lowest after 15–45 rounds for open PR, open issue and push",
-                             "Graph model on the user–repository graph", "Retrain with the days up to the test week"])]
+                         "Push can only be validated up to the week of Oct 4",
+                         "GNN frozen at Sep 13; gains are small vs weekly noise"]),
+             ("Next steps", ["Retrain the GNN every week, as the trees are",
+                             "Fewer boosting rounds: held-out loss is lowest after 15–45 rounds for open PR, open issue and push",
+                             "Retrain with the days up to the test week"])]
     for i, (h, its) in enumerate(cards):
         text(sl, 0.45 + i * 3.08, TOP + 0.05, 2.92, 2.2, [(h, {"bold": True, "color": NAVY, "size": 14, "nobullet": True})]
              + [(t, {}) for t in its], size=11, bullets=True, fill=TINT if i != 1 else WARM)
-    text(sl, 0.45, 3.6, 9.1, 1.05, [
+    text(sl, 0.45, 3.6, 9.1, 1.5, [
         ("Code: " + REPO, {"bold": True, "color": NAVY, "size": 12}),
-        ("python -m src.model --test --out output_115550809.csv   (about 3 minutes; README lists every step)",
+        ("python -m src.gnn --train   (about 5 minutes, PyTorch on 1 CPU thread)", {"size": 11, "color": MUTED}),
+        ("python -m src.model --test --features full_gnn_except_push --gnn outputs/gnn --out output_115550809.csv",
          {"size": 11, "color": MUTED}),
+        ("(about 2 minutes; README lists every step)", {"size": 11, "color": MUTED}),
     ])
 
     n = notes(ROOT / "report" / "video_script.md")

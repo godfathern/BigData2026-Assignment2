@@ -51,17 +51,41 @@ python -m src.model --validate --first 2026-09-20 --last 2026-11-08 \
 # 6. Feature-group importance on a held-out week
 python -m src.analysis --week 2026-10-04
 
+# 6a. GNN on the relational entity graph (needs PyTorch, see below; ~5 min on 1 CPU thread):
+#     trains on weeks Aug 9 - Sep 13, writes the 16 embedding numbers of every week to outputs/gnn/emb/
+python -m src.gnn --train --out outputs/gnn
+python -m src.gnn --evaluate --out outputs/gnn            # the GNN alone on the validation weeks
+#     trees + GNN embeddings on the same 8 weeks (~20 min, then ~10 min)
+python -m src.model --validate --first 2026-09-20 --last 2026-11-08 \
+    --features full_gnn no_relational_gnn --gnn outputs/gnn --out outputs/exp_gnn
+python -m src.model --validate --first 2026-09-20 --last 2026-11-08 \
+    --features full_gnn_except_push --gnn outputs/gnn --out outputs/exp_gnn_mix
+
 # 6b. Figures for the slides, saved in docs/figures/ (~5 min; --no-models: ~10 s)
 python -m src.figures
 
-# 7. Final output: train on every complete week and predict the test week
-python -m src.model --test --out output_115550809.csv
+# 7. Final output (submitted model): trees with the GNN columns for every activity but push,
+#    trained on every complete week, predicting the test week (~2 min)
+python -m src.model --test --features full_gnn_except_push --gnn outputs/gnn --out output_115550809.csv
 python scripts/evaluate.py --pred output_115550809.csv --input submission/test_input.csv
 ```
 
 Install the requirements first: `pip install -r requirements.txt` (Python 3.9+; Graphviz
-is only needed to draw the schema graph and the pipeline diagram). Training is deterministic (fixed seed); the
-final run takes a few minutes on a laptop.
+is only needed to draw the schema graph and the diagrams). The GNN also needs PyTorch:
+`pip install -r requirements-gnn.txt` (CPU only; we used a separate virtual environment).
+Training is deterministic: the trees use a fixed seed, and the GNN uses a fixed seed and
+1 CPU thread, because multi-threaded sums in PyTorch change the last digits from run to run.
+
+**Validation results** (mean score over the 8 weeks Sep 20 – Nov 8, course scoring):
+
+| Method | Score |
+|---|---|
+| Copy last week (baseline) | 40.3 |
+| GNN alone (frozen at Sep 13) | 39.5 |
+| Trees, own and coverage features only | 42.8 |
+| Trees, all 119 features | 43.0 |
+| Trees, own features + 16 GNN numbers | 43.3 |
+| **Trees, 119 features + 16 GNN numbers except for push (submitted)** | **43.7** |
 
 - `src/common.py`: loads the tables; defines the weeks, the 6 activities and when each
   row becomes visible; detects days where GH Archive is missing an activity.
@@ -77,8 +101,16 @@ final run takes a few minutes on a laptop.
   activity per week in which GH Archive has data, the activity of other users in the
   user's repositories, owned repositories, open PRs and issues, feedback received, and how
   much data GH Archive captured recently.
+- `src/gnn.py`: a graph neural network on the 8 tables. At each week t, users, repositories,
+  pull requests and issues are nodes, and the actions of the last 56 days (rows seen before
+  t) are edges with their age as edge features. Two message-passing layers give each user
+  16 numbers. It is trained once on the weeks up to Sep 13 (labels visible before the first
+  validation week) on 2 folds of users, so a user's numbers come from the model that did not
+  see that user's labels; then it is frozen and embeds every week up to the test week.
 - `src/model.py`: one gradient-boosted tree classifier (scikit-learn) per activity, trained
   on (user, week) examples from the weeks in which GH Archive has that activity's data.
+  With `--gnn`, the GNN numbers are extra features (`full_gnn_except_push`: all activities
+  but push, where they did not help in validation).
   The number of users predicted 1 is a ratio, tuned on held-out weeks, of the users active
   in the last week with data, so it adapts to how much GH Archive captured.
 - `src/analysis.py`: drop in ROC AUC when each feature group is shuffled.
@@ -86,7 +118,8 @@ final run takes a few minutes on a laptop.
   coverage, weekly volume, the time-based split, how long activity persists, which
   activities happen together, the user-repository graph, model vs baseline per week and
   per activity, decision rules, ablations, feature-group importance, ROC curves, log loss
-  per boosting round, AUC vs number of training weeks, and the pipeline diagram.
+  per boosting round, AUC vs number of training weeks, the pipeline diagram, the GNN graph,
+  its training loss and results, and the final model vs the baseline.
 
 This repository contains:
 
@@ -94,6 +127,7 @@ This repository contains:
 assignment2/
 +-- README.md                  # download, build the tables, submit
 +-- requirements.txt           # Python packages
++-- requirements-gnn.txt       # PyTorch, for the GNN
 +-- SCHEMA.md                  # every column, explained
 +-- scripts/
 |   +-- preprocess.py          # builds the 8 tables from GH Archive
@@ -107,6 +141,7 @@ assignment2/
 |   +-- baseline.py            # copy-last-week baseline
 |   +-- validate.py            # scores of the baselines on past weeks
 |   +-- features.py            # temporal and relational features of each user
+|   +-- gnn.py                 # graph neural network, embeddings used by the trees
 |   +-- model.py               # per-activity gradient-boosted trees, validation, test output
 |   +-- analysis.py            # feature-group importance
 |   +-- figures.py             # charts for the slides

@@ -1,0 +1,3 @@
+# Extra package for the GNN (src/gnn.py), on top of requirements.txt.
+# Results are bit-reproducible with the same PyTorch version on 1 CPU thread.
+torch==2.15.0

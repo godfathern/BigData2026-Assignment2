@@ -23,8 +23,8 @@ from matplotlib.patches import Patch
 from sklearn.metrics import log_loss, roc_auc_score, roc_curve
 
 from src.common import ACTIVITIES, ROOT, TAIWAN_OFFSET, TEST_WEEK_START, WEEK, parse_week, week_coverage, week_name
-from src.model import (Data, active_count, best_count, best_threshold, make_model,
-                       training_weeks)
+from src.model import (Data, active_count, activity_feature_set, best_count, best_threshold,
+                       make_model, select_columns, training_weeks)
 
 # Colors (validated categorical order, light surface)
 INK, INK2, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#8a8984", "#e4e3df", "#fcfcfb"
@@ -34,6 +34,7 @@ SEQ = LinearSegmentedColormap.from_list("blue", ["#f4f8fd", "#cde2fb", "#86b6ef"
 LABEL = {"open_pr": "Open PR", "open_issue": "Open issue", "issue_comment": "Issue comment",
          "pr_review": "PR review", "pr_review_comment": "PR review comment", "push": "Push"}
 MODEL, BASE = "model_full_rank", "copy_last_week"
+FINAL = "model_full_gnn_except_push"   # the submitted model: trees + GNN columns except for push
 FAR = pd.Timestamp("2100-01-01")
 
 plt.rcParams.update({
@@ -586,12 +587,12 @@ def fig_relational_joins(out):
         print("  skipped relational_joins.png: Graphviz `dot` not found")
 
 
-def fig_tree_and_rank(data, out, week="2026-11-08", act="open_pr"):
+def fig_tree_and_rank(data, out, week="2026-11-08", act="open_pr", feature_set="full"):
     """A real tree of the trained model, the rank rule on a real week, and example rows."""
     from src.common import load_users
     from src.model import fit_activity
     v = parse_week(week)
-    cols = list(data.features(v).columns)
+    cols = select_columns(data.features(v).columns, activity_feature_set(feature_set, act))
     model, rule, n_weeks = fit_activity(data, act, training_weeks(v), v, cols, "rank")
     rows = np.array([data.to_row.get(g, -1) for g in load_users()])
     X_v = data.features(v).reindex(rows)[cols]
@@ -666,7 +667,8 @@ def fig_tree_and_rank(data, out, week="2026-11-08", act="open_pr"):
     pd.DataFrame([{"week": week, "activity": act, "train_weeks": n_weeks, "ratio": rule[1], "active_last_week": active,
                    "k": k, "true_positives": tp, "f1": f1, "best_k": k_best, "n_users": len(p),
                    "auc": roc_auc_score(y_v, p), "baseline_prediction": float(model._baseline_prediction.ravel()[0]),
-                   "n_trees": len(model._predictors)}]).to_csv(out / "rank_rule_example.csv", index=False)
+                   "n_trees": len(model._predictors), "n_features": len(cols),
+                   "feature_set": feature_set}]).to_csv(out / "rank_rule_example.csv", index=False)
     print("  wrote example_rows.csv, rank_rule_example.csv")
 
 
@@ -679,17 +681,20 @@ digraph pipeline {
          fillcolor="#ffffff", fontcolor="#0b0b0b", margin="0.18,0.10", penwidth=1.2];
   edge  [color="#52514e", penwidth=1.4, arrowsize=0.8];
 
-  raw   [label="GH Archive\nhourly JSON\n2026-08-01 → 11-21", fillcolor="#cde2fb"];
+  raw   [label="GH Archive\nhourly JSON\n2026-08-01 → 11-14 20:59", fillcolor="#cde2fb"];
   pre   [label="preprocess.py\ncohort users\nanonymized"];
   db    [label="8 Parquet tables\nUsers, Repositories, PRs, Issues,\nComments, Reviews, Review comments, Pushes", fillcolor="#cde2fb"];
   ev    [label="activity events\n(user, repo, time, row time)\none stream per activity"];
   cov   [label="coverage check\nday count < 0.2 × median\n→ day missing"];
-  feat  [label="features at time t\nonly rows seen before t\n119 per user", fillcolor="#fde3d8"];
+  graph_ [label="graph at time t\nusers, repos, PRs, issues\nactions of the last 56 days"];
+  gnn   [label="GNN, 2 message-passing layers\ntrained on Aug 9 – Sep 13, frozen\n→ 16 numbers per user", fillcolor="#d5f0e3"];
+  feat  [label="features at time t\nonly rows seen before t\n119 + 16 per user", fillcolor="#fde3d8"];
   sub   [shape=plaintext, style="", label=<
     <table border="0" cellborder="1" cellspacing="0" cellpadding="5" color="#8a8984" bgcolor="#ffffff">
       <tr><td align="left"><b>own temporal</b>: counts 7–56 d, recency, decay, active days</td></tr>
       <tr><td align="left"><b>coverage-aware</b>: rate per covered week, GH Archive volume</td></tr>
       <tr><td align="left"><b>relational</b>: repos, co-workers, owned repos, open PRs, feedback</td></tr>
+      <tr><td align="left"><b>GNN embedding</b>: 16 learned numbers (not used for push)</td></tr>
     </table>>];
   ex    [label="user-week examples\nlabel = active in [w, w+7d)\ncovered weeks only"];
   gbt   [label="6 gradient-boosted\ntree classifiers\n(one per activity)", fillcolor="#fde3d8"];
@@ -702,6 +707,7 @@ digraph pipeline {
   ev -> cov;
   ev -> feat;
   cov -> feat;
+  db -> graph_ -> gnn -> feat;
   feat -> sub [arrowhead=none, style=dotted];
   feat -> ex;
   cov -> ex [style=dashed, constraint=false];
@@ -709,7 +715,7 @@ digraph pipeline {
   rank -> outp;
   rank -> val [style=dashed];
   {rank=same; raw; pre; db}
-  {rank=same; ev; cov}
+  {rank=same; ev; cov; graph_; gnn}
   {rank=same; feat; sub}
   {rank=same; ex; gbt; rank}
   {rank=same; outp; val}
@@ -727,6 +733,137 @@ def fig_pipeline(out):
         print("  skipped pipeline.png: Graphviz `dot` not found (pipeline.dot was written)")
 
 
+GNN_ARCH = r"""
+digraph gnn {
+  graph [rankdir=LR, bgcolor="#fcfcfb", fontname="Helvetica", nodesep=0.35, ranksep=0.9, pad=0.2];
+  node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=13, color="#8a8984",
+         fillcolor="#ffffff", margin="0.16,0.08", penwidth=1.2];
+  edge  [color="#52514e", fontname="Helvetica", fontsize=11, fontcolor="#52514e", arrowsize=0.7, penwidth=1.3];
+  user  [label="User\n{n_user} nodes\n{d_user} input features", fillcolor="#cde2fb"];
+  pr    [label="PullRequest\n{n_pr} nodes\n{d_pr} input features"];
+  issue [label="Issue\n{n_issue} nodes\n{d_issue} input features"];
+  repo  [label="Repository\n{n_repo} nodes\n{d_repo} input features"];
+  user -> pr    [label="opens, reviews,\nreview-comments"];
+  user -> issue [label="opens, comments"];
+  user -> repo  [label="pushes"];
+  pr -> repo    [label="in"];
+  issue -> repo [label="in"];
+}
+"""
+
+
+def fig_gnn_arch(data, gnn_dir, out):
+    """The heterogeneous graph the GNN runs on, with node counts and input sizes from meta.json."""
+    import json
+    meta_path = gnn_dir / "meta.json"
+    if not meta_path.exists():
+        print("  skipped gnn_architecture.png: run src.gnn --train first")
+        return
+    d = json.loads(meta_path.read_text())["node_inputs"]
+    n = {"user": len(data.db["Users"]), "repo": len(data.db["Repositories"]),
+         "pr": len(data.db["PullRequests"]), "issue": len(data.db["Issues"])}
+    src = GNN_ARCH
+    for k in n:
+        src = src.replace("{n_" + k + "}", f"{n[k]:,}").replace("{d_" + k + "}", str(d[k]))
+    dot = out / "gnn_architecture.dot"
+    dot.write_text(src)
+    subprocess.run(["dot", "-Tpng", "-Gdpi=200", str(dot), "-o", str(out / "gnn_architecture.png")], check=True)
+    print("  wrote gnn_architecture.png")
+
+
+def fig_relational_compare(out, paths):
+    """Hand-written relational features vs learned GNN embeddings, same trees and weeks."""
+    if not all(p.exists() for p in paths):
+        print("  skipped relational_compare.png: validation scores missing")
+        return
+    m = pd.concat([pd.read_csv(p) for p in paths]).drop_duplicates(["week", "method"]) \
+        .groupby("method")["score"].mean() * 100
+    dot_plot(out, "relational_compare", "Relational information: hand-written joins vs learned GNN", [
+        ("Own and coverage features only", m["model_no_relational"], MUTED),
+        ("+ 19 hand-written relational features", m["model_full"], BLUE),
+        ("+ 16 GNN numbers instead", m["model_no_relational_gnn"], AQUA),
+        ("+ both (final model, no GNN for push)", m[FINAL], GREEN),
+        ("Copy last week (baseline)", m[BASE], ORANGE)])
+
+
+def fig_final(out, paths):
+    """Final model vs trees without GNN vs baseline: score per week and F1 per activity."""
+    if not all(p.exists() for p in paths):
+        print("  skipped final_*.png: validation scores missing")
+        return
+    df = pd.concat([pd.read_csv(p) for p in paths]).drop_duplicates(["week", "method"])
+    series = [(BASE, ORANGE, "copy last week"), ("model_full", MUTED, "trees without GNN"),
+              (FINAL, BLUE, "final model (trees + GNN)")]
+    pv = df.pivot(index="week", columns="method", values="score") * 100
+    fig, ax = plt.subplots(figsize=(11, 4.8))
+    x = np.arange(len(pv))
+    for col, c, name in series:
+        ax.plot(x, pv[col], color=c, marker="o", markersize=8, label=f"{name}: mean {pv[col].mean():.1f}")
+    ax.set_xticks(x, [w[5:] for w in pv.index])
+    ax.set_xlabel("validation week (Taiwan date of its Sunday)")
+    ax.set_ylabel("score = (macro-F1 + micro-F1) / 2, %")
+    wins = int((pv[FINAL] > pv[BASE]).sum())
+    ax.set_title(f"Final model vs baseline on 8 held-out weeks: wins {wins} of {len(pv)}")
+    ax.legend(loc="upper right")
+    save(fig, out, "final_weekly")
+    mean = df.groupby("method")[ACTIVITIES].mean() * 100
+    n = df[df["method"] == FINAL][ACTIVITIES].notna().sum()
+    fig, ax = plt.subplots(figsize=(11, 4.8))
+    xa = np.arange(len(ACTIVITIES))
+    for k, (col, c, name) in enumerate(series):
+        bars = ax.bar(xa + (k - 1) * 0.27, mean.loc[col], width=0.25, color=c, label=name,
+                      edgecolor=SURFACE, linewidth=2)
+        for b, v in zip(bars, mean.loc[col]):
+            ax.text(b.get_x() + b.get_width() / 2, v + 0.6, f"{v:.0f}", ha="center", fontsize=8, color=INK2)
+    ax.set_xticks(xa, [f"{LABEL[a]}\n({n[a]} weeks)" for a in ACTIVITIES])
+    ax.set_ylabel("mean F1 over scored weeks, %")
+    ax.grid(axis="x", visible=False)
+    ax.set_title("F1 per activity (push is scored only on weeks with push data)")
+    ax.legend(loc="upper left")
+    save(fig, out, "final_per_activity")
+
+
+def fig_gnn(out, gnn_dir, ablation, hybrid, mix=None):
+    """GNN training loss per fold, the GNN's own AUC, and the score per week of every method.
+    Reads what src.gnn --train/--evaluate and src.model --validate --gnn wrote."""
+    files = [gnn_dir / "history.csv", gnn_dir / "gnn_scores.csv", ablation, hybrid]
+    if not all(f.exists() for f in files):
+        print("  skipped: run src.gnn --train, src.gnn --evaluate and src.model --gnn first")
+        return
+    h, g = pd.read_csv(files[0]), pd.read_csv(files[1])
+    p = pd.concat([pd.read_csv(f) for f in (ablation, hybrid, mix) if f is not None and f.exists()]).pivot_table(
+        index="week", columns="method", values="score") * 100
+    gs = g.set_index("week")["score"] * 100
+    fig, ax = plt.subplots(1, 3, figsize=(15, 4.2))
+    for k, ls in ((0, "-"), (1, "--")):
+        d = h[h["fold"] == k]
+        ax[0].plot(d["epoch"], d["train_loss"], ls, color=BLUE, lw=2, label=f"fold {k}: users it trains on")
+        ax[0].plot(d["epoch"], d["other_fold_loss"], ls, color=ORANGE, lw=2, label=f"fold {k}: held-out users")
+    ax[0].set(title="GNN training loss (weeks Aug 9 - Sep 13)", xlabel="epoch", ylabel="binary cross-entropy")
+    ax[0].legend(fontsize=8, frameon=False)
+    auc = g[[c for c in g.columns if c.startswith("auc_")]].mean()
+    ax[1].barh([c[4:] for c in auc.index], auc.values, color=BLUE, height=0.6)
+    for i, v in enumerate(auc.values):
+        ax[1].text(v + 0.005, i, f"{v:.2f}", va="center", fontsize=9)
+    ax[1].set(xlim=(0.5, 0.95), title=f"GNN alone: ROC AUC, mean of {len(g)} validation weeks")
+    ax[1].invert_yaxis()
+    x = range(len(p))
+    for col, c, n in (("copy_last_week", MUTED, "copy last week"), ("model_full", BLUE, "trees"),
+                      (FINAL if FINAL in p.columns else "model_full_gnn", AQUA, "trees + GNN")):
+        ax[2].plot(x, p[col], "-o", color=c, lw=2, ms=5, label=f"{n} ({p[col].mean():.1f})")
+    ax[2].plot(x, gs.reindex(p.index), "-o", color=ORANGE, lw=2, ms=5, label=f"GNN alone ({gs.mean():.1f})")
+    ax[2].set_xticks(list(x))
+    ax[2].set_xticklabels([w[5:] for w in p.index], fontsize=8)
+    ax[2].set(title="Course score per validation week", ylabel="score (%)")
+    ax[2].legend(fontsize=8, frameon=False)
+    for a in ax:
+        a.spines[["top", "right"]].set_visible(False)
+        a.grid(alpha=0.25)
+    fig.tight_layout()
+    fig.savefig(out / "gnn_results.png", dpi=150)
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", default=str(ROOT / "docs" / "figures"))
@@ -734,6 +871,9 @@ def main():
     ap.add_argument("--rules", default=str(ROOT / "outputs" / "exp_threshold" / "model_scores.csv"))
     ap.add_argument("--ablation", default=str(ROOT / "outputs" / "exp_ablation" / "model_scores.csv"))
     ap.add_argument("--analysis", default=str(ROOT / "outputs" / "analysis"))
+    ap.add_argument("--gnn", default=str(ROOT / "outputs" / "gnn"))
+    ap.add_argument("--hybrid", default=str(ROOT / "outputs" / "exp_gnn" / "model_scores.csv"))
+    ap.add_argument("--mix", default=str(ROOT / "outputs" / "exp_gnn_mix" / "model_scores.csv"))
     ap.add_argument("--no-models", action="store_true", help="skip figures that train models")
     args = ap.parse_args()
     out = Path(args.out)
@@ -759,13 +899,23 @@ def main():
     fig_decision_rules(out, Path(args.rules))
     fig_ablation(out, Path(args.ablation))
     fig_group_importance(out, Path(args.analysis))
+    print("gnn")
+    gnn_dir = Path(args.gnn)
+    scores = [Path(args.ablation), Path(args.hybrid), Path(args.mix)]
+    fig_gnn(out, gnn_dir, *scores)
+    fig_gnn_arch(data, gnn_dir, out)
+    fig_relational_compare(out, scores)
+    fig_final(out, scores)
     if not args.no_models:
         print("model figures (trains extra models, a few minutes)")
         t = parse_week(args.week)
         fig_model_curves(data, t, out)
         fig_training_weeks(data, t, out)
         fig_rule_stability(data, out)
-        fig_tree_and_rank(data, out)
+        if (gnn_dir / "emb").exists():   # example of the final model (with GNN columns)
+            fig_tree_and_rank(Data(gnn_dir=gnn_dir), out, feature_set=FINAL[len("model_"):])
+        else:
+            fig_tree_and_rank(data, out)
 
 
 if __name__ == "__main__":

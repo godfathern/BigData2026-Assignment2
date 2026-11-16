@@ -1,0 +1,16 @@
+
+digraph gnn {
+  graph [rankdir=LR, bgcolor="#fcfcfb", fontname="Helvetica", nodesep=0.35, ranksep=0.9, pad=0.2];
+  node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=13, color="#8a8984",
+         fillcolor="#ffffff", margin="0.16,0.08", penwidth=1.2];
+  edge  [color="#52514e", fontname="Helvetica", fontsize=11, fontcolor="#52514e", arrowsize=0.7, penwidth=1.3];
+  user  [label="User\n11,304 nodes\n119 input features", fillcolor="#cde2fb"];
+  pr    [label="PullRequest\n46,214 nodes\n5 input features"];
+  issue [label="Issue\n29,919 nodes\n4 input features"];
+  repo  [label="Repository\n25,599 nodes\n13 input features"];
+  user -> pr    [label="opens, reviews,\nreview-comments"];
+  user -> issue [label="opens, comments"];
+  user -> repo  [label="pushes"];
+  pr -> repo    [label="in"];
+  issue -> repo [label="in"];
+}
