@@ -1,6 +1,7 @@
 """Draw the schema graph of the 8 tables (Question 1) from SCHEMA.md with Graphviz.
 
-Each table is a node listing its primary key (PK), foreign keys (FK) and row time.
+Each table is a node listing its primary key (PK), foreign keys (FK) and row time; the header gives
+the table's total number of columns (all of them are described in SCHEMA.md).
 Each foreign key is an edge from the FK column to the primary key it references.
 
 Usage:  python scripts/schema_graph.py [--schema SCHEMA.md] [--out docs/schema_graph]
@@ -46,7 +47,7 @@ def key_info(tables):
 
 
 def node_label(table, cols):
-    rows = [f'<TR><TD COLSPAN="2" BGCOLOR="#dbe5f1"><B>{table}</B></TD></TR>']
+    rows = [f'<TR><TD COLSPAN="2" BGCOLOR="#dbe5f1"><B>{table}</B> ({len(cols)} columns)</TD></TR>']
     for col, typ, key in cols:
         if key == "PK":
             tag, color = "PK", COLORS["PK"]
@@ -69,7 +70,8 @@ def build_dot(tables):
     out = ["digraph schema {",
            '  graph [rankdir=LR, fontname="Helvetica", nodesep=0.5, ranksep=1.3, '
            'label="Assignment 2 schema: 8 tables, %d foreign keys (FK -> referenced PK). '
-           'FK* = known only later; row time = column that sets when a row exists.", '
+           'FK* = known only later; row time = column that sets when a row exists. '
+           'Each box shows keys and row time only; all columns are in SCHEMA.md.", '
            'labelloc=b, fontsize=12];' % len(fks),
            '  node [shape=plaintext, fontname="Helvetica", fontsize=11];',
            '  edge [fontname="Helvetica", fontsize=9, color="#555555", arrowsize=0.7];']
