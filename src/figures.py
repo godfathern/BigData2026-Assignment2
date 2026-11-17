@@ -13,6 +13,11 @@ import argparse
 import subprocess
 from pathlib import Path
 
+try:  # PyTorch (GNN figures only) must load before scikit-learn: their OpenMP runtimes crash otherwise on macOS
+    import torch  # noqa: F401
+except ImportError:
+    torch = None
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -894,6 +899,116 @@ def fig_training_table(data, out, users=(467, 7771), weeks=("2026-09-27", "2026-
           f" {len(data.cohort):,} cohort users)")
 
 
+NODE_STYLE = {"user": ("User", "#cde2fb"), "pr": ("PR", "#fde3d8"), "issue": ("Issue", "#d9f0e4"),
+              "repo": ("Repo", "#fbefc9")}
+REL_LABEL = {"opens_pr": "opens", "opens_issue": "opens", "comments": "comments", "reviews": "reviews",
+             "review_comments": "review-comments", "pushes": "pushes", "pr_in": "in", "issue_in": "in"}
+
+
+def fig_gnn_neighborhood(data, out, user=2169, week="2026-11-08"):
+    """Node-level view of the GNN for one real test user: the user's 2-hop neighborhood in the graph at
+    week t (gnn_neighborhood.png) and the computation tree that 2 message-passing layers build from it
+    (gnn_computation.png). The edges are written to gnn_neighborhood.csv."""
+    if torch is None:
+        print("  skipped gnn_neighborhood.png: needs PyTorch")
+        return
+    from src.gnn import EDGE_WINDOW, build_graph
+    t = parse_week(week)
+    g = build_graph(data.db, data.events, data.cov, t)
+    rels = {k: (s_, d_, ei[0].numpy(), ei[1].numpy(), ef[:, 0].numpy() * EDGE_WINDOW)
+            for k, (s_, d_, ei, ef) in g["rels"].items()}
+
+    def nbrs(typ, i):
+        """(relation, neighbor type, neighbor id, age in days) in both edge directions."""
+        res = []
+        for k, (s_, d_, a, b, age) in rels.items():
+            if s_ == typ:
+                res += [(k, d_, int(b[j]), float(age[j])) for j in np.where(a == i)[0]]
+            if d_ == typ:
+                res += [(k, s_, int(a[j]), float(age[j])) for j in np.where(b == i)[0]]
+        return res
+
+    def key(typ, i):
+        return f"{typ}_{i}"
+
+    def label(typ, i):
+        return f"{NODE_STYLE[typ][0]}\n#{i}"
+
+    me = ("user", user)
+    hop1 = nbrs(*me)
+    edges, hop2 = {}, {}
+    for k, typ, i, age in hop1:
+        edges[(me, (typ, i))] = (k, age)
+    for _, typ, i, _ in hop1:
+        hop2[(typ, i)] = nbrs(typ, i)
+        for k, t2, j, age in hop2[(typ, i)]:
+            pair = ((t2, j), (typ, i)) if rels[k][0] == t2 and rels[k][1] == typ else ((typ, i), (t2, j))
+            if (t2, j) != me and pair not in edges:
+                edges[pair] = (k, age)
+    rows = [{"from": f"{a[0]} #{a[1]}", "to": f"{b[0]} #{b[1]}", "relation": k, "age_days": round(age, 1)}
+            for (a, b), (k, age) in edges.items()]
+    pd.DataFrame(rows).to_csv(out / "gnn_neighborhood.csv", index=False)
+
+    # 1. the neighborhood, one circle per node: neighbors on an inner ring, their neighbors outside
+    first = sorted([(typ, i) for _, typ, i, _ in hop1], key=lambda n: ["repo", "pr", "issue", "user"].index(n[0]))
+    pos = {me: (0.0, 0.0)}
+    ang = {n: np.pi - 2 * np.pi * a / len(first) for a, n in enumerate(first)}   # clockwise from the left
+    for n in first:
+        pos[n] = (3.0 * np.cos(ang[n]), 1.5 * np.sin(ang[n]))
+    for n in first:
+        kids = [(t2, j) for _, t2, j, _ in hop2[n] if (t2, j) not in pos]
+        for b, kid in enumerate(kids):
+            a = ang[n] + (b - (len(kids) - 1) / 2) * 0.5
+            pos[kid] = (5.4 * np.cos(a), 3.0 * np.sin(a))
+    xs, ys = [x for x, _ in pos.values()], [y for _, y in pos.values()]
+    w, h = max(xs) - min(xs) + 1.6, max(ys) - min(ys) + 1.5
+    fig, ax = plt.subplots(figsize=(0.7 * w, 0.7 * h))
+    for (a, b), (k, age) in edges.items():
+        (x0, y0), (x1, y1) = pos[a], pos[b]
+        ax.plot([x0, x1], [y0, y1], color=MUTED, linewidth=1.2, zorder=1)
+        ra, rb = (0.6 if a == me else 0.5), (0.6 if b == me else 0.5)   # middle of the visible segment
+        f = (ra + (np.hypot(x1 - x0, y1 - y0) - ra - rb) / 2) / np.hypot(x1 - x0, y1 - y0)
+        ax.text(x0 + f * (x1 - x0), y0 + f * (y1 - y0), f"{REL_LABEL[k]}, {age:.0f} d", fontsize=9.5, color=INK2,
+                ha="center", va="center", zorder=2, bbox=dict(boxstyle="round,pad=0.12", fc=SURFACE, ec="none"))
+    for n, (x, y) in pos.items():
+        hop = 0 if n == me else (1 if n in first else 2)
+        r = 0.6 if hop == 0 else 0.5
+        ax.add_patch(plt.Circle((x, y), r, facecolor=NODE_STYLE[n[0]][1], zorder=3,
+                                edgecolor=BLUE if hop == 0 else INK2, linewidth=2.4 if hop == 0 else 1.1,
+                                linestyle="--" if hop == 2 else "-"))
+        ax.text(x, y, label(*n), fontsize=10.5 if hop else 12, ha="center", va="center", zorder=4,
+                fontweight="bold" if hop == 0 else "normal")
+    ax.set_xlim(min(xs) - 0.8, max(xs) + 0.8)
+    ax.set_ylim(min(ys) - 0.75, max(ys) + 0.75)
+    ax.set_aspect("equal")
+    ax.axis("off")
+    save(fig, out, "gnn_neighborhood")
+
+    # 2. the computation tree: layer-2 state of the user <- layer-1 states of its neighbors <- their neighbors
+    lines = ['digraph ct {', 'graph [rankdir=BT, bgcolor="#fcfcfb", nodesep=0.12, ranksep=0.42, pad=0.15];',
+             'node [shape=circle, style=filled, fontname="Helvetica", fontsize=10, color="#52514e", '
+             'fixedsize=true, width=0.62, penwidth=1.0];',
+             'edge [color="#8a8984", arrowsize=0.55];']
+    lines.append(f'root [shape=box, style="rounded,filled", fixedsize=false, fillcolor="#cde2fb", color="#2a78d6", '
+                 f'penwidth=2, fontsize=11, label="User #{user}: layer 2 state (64 numbers)\\n'
+                 f'→ 16-number embedding → 6 probabilities"];')
+    for a, (_, typ, i, _) in enumerate(hop1):
+        lines.append(f'm{a} [label="{label(typ, i)}", fillcolor="{NODE_STYLE[typ][1]}"];')
+        lines.append(f"m{a} -> root;")
+        for b, (_, t2, j, _) in enumerate(hop2[(typ, i)]):
+            me_style = ', color="#2a78d6", penwidth=2' if (t2, j) == me else ""
+            lines.append(f'l{a}_{b} [label="{label(t2, j)}", fillcolor="{NODE_STYLE[t2][1]}", '
+                         f'style="filled,dashed"{me_style}];')
+            lines.append(f"l{a}_{b} -> m{a};")
+    lines.append('{rank=same; ' + " ".join(f"m{a};" for a in range(len(hop1))) + "}")
+    lines.append("}")
+    dot = out / "gnn_computation.dot"
+    dot.write_text("\n".join(lines))
+    subprocess.run(["dot", "-Tpng", "-Gdpi=200", str(dot), "-o", str(out / "gnn_computation.png")], check=True)
+    print(f"  wrote gnn_neighborhood.png, gnn_computation.png (user #{user}, week {week}: "
+          f"{len(hop1)} neighbors, {sum(len(v) for v in hop2.values())} at hop 2)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", default=str(ROOT / "docs" / "figures"))
@@ -935,6 +1050,7 @@ def main():
     scores = [Path(args.ablation), Path(args.hybrid), Path(args.mix)]
     fig_gnn(out, gnn_dir, *scores)
     fig_gnn_arch(data, gnn_dir, out)
+    fig_gnn_neighborhood(data, out)
     fig_relational_compare(out, scores)
     fig_final(out, scores)
     if not args.no_models:

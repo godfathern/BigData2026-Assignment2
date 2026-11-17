@@ -122,6 +122,9 @@ Training is deterministic: the trees use a fixed seed, and the GNN uses a fixed 
   its training loss and results, and the final model vs the baseline. It also writes
   `training_table.csv`: example rows of the final model's training table (one row per user and
   week, label = did the activity that week, "-" = week missing in GH Archive), and its size per activity.
+  `gnn_neighborhood.png` and `gnn_computation.png` show the GNN at node level for one real test user:
+  its 2-hop neighborhood in the graph at Nov 8 (edges in `gnn_neighborhood.csv`) and the computation
+  tree of the 2 message-passing layers (needs PyTorch).
 
 This repository contains:
 

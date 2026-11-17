@@ -270,21 +270,23 @@ def main(skeleton, out_path):
         ("The GNN uses the same table, weeks Aug 9 – Sep 13.", {"size": 9, "after": 0}),
     ], fill=TINT)
 
-    # 6. Q2 result
+    # 6. Q2 GNN at node level + result
     sl = s[5]
-    header(sl, "Result: learned relations add more than hand-written joins")
-    image(sl, FIG / "gnn_results.png", 0.45, TOP, w=9.1)
-    st = [(f"{gmean['model_no_relational']:.1f}", "own + coverage features only", MUTED, TINT),
-          (f"{gmean['model_full']:.1f}", "+ 19 hand-written relational", NAVY, TINT),
-          (f"{gmean['model_no_relational_gnn']:.1f}", "+ 16 GNN numbers instead", NAVY, TINT),
-          (f"{gmean[FINAL]:.1f}", "+ both: final model", ORANGE, WARM)]
-    for i, (a, b, c, f) in enumerate(st):
-        stat(sl, 0.45 + i * 1.5, 3.75, 1.4, a, b, color=c, fill=f)
-    text(sl, 6.55, 3.7, 3.0, 1.55, [
-        f"Mean score, 8 held-out weeks. The final model beats the trees without GNN in {gwins} of 8 weeks.",
-        f"The GNN alone scores {galone:.1f}: frozen at Sep 13, it is useful as features, not as the model.",
-        "No GNN columns for push: they did not help push in validation.",
-    ], size=9, bullets=True)
+    header(sl, "The GNN at node level, and what it adds")
+    image(sl, FIG / "gnn_neighborhood.png", 0.45, TOP, h=2.3)
+    image(sl, FIG / "gnn_computation.png", 3.5, TOP + 0.12, w=6.05)
+    text(sl, 0.45, 3.45, 9.1, 0.22, [(
+        "Real test user #2169 at t = Nov 8 (solid = 1 hop, dashed = 2 hops, edge = relation, age of last action) "
+        "and the computation tree its 2 message-passing layers use.", {"size": 9, "color": MUTED})])
+    image(sl, FIG / "gnn_results.png", 0.45, 3.72, h=1.5)
+    st = [(gmean["model_no_relational"], "own + coverage features only", MUTED, False),
+          (gmean["model_full"], "+ 19 hand-written relational", INK, False),
+          (gmean["model_no_relational_gnn"], "+ 16 GNN numbers instead", INK, False),
+          (gmean[FINAL], "+ both: final model", ORANGE, True)]
+    text(sl, 5.95, 3.72, 3.6, 1.5, [("Mean score, 8 held-out weeks", {"bold": True, "color": NAVY, "size": 10, "after": 2})] +
+         [("", {"segs": [(f"{v:.1f}  ", True), (lab, b)], "color": c, "size": 9.5, "after": 1}) for v, lab, c, b in st] +
+         [(f"Final beats the trees without GNN in {gwins} of 8 weeks. GNN alone: {galone:.1f}. "
+           "No GNN columns for push.", {"size": 8.5, "color": MUTED, "after": 0})], fill=TINT)
 
     # 7. Q3 windows
     sl = s[6]

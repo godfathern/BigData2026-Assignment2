@@ -1,0 +1,55 @@
+digraph ct {
+graph [rankdir=BT, bgcolor="#fcfcfb", nodesep=0.12, ranksep=0.42, pad=0.15];
+node [shape=circle, style=filled, fontname="Helvetica", fontsize=10, color="#52514e", fixedsize=true, width=0.62, penwidth=1.0];
+edge [color="#8a8984", arrowsize=0.55];
+root [shape=box, style="rounded,filled", fixedsize=false, fillcolor="#cde2fb", color="#2a78d6", penwidth=2, fontsize=11, label="User #2169: layer 2 state (64 numbers)\n→ 16-number embedding → 6 probabilities"];
+m0 [label="PR
+#32858", fillcolor="#fde3d8"];
+m0 -> root;
+l0_0 [label="User
+#2169", fillcolor="#cde2fb", style="filled,dashed", color="#2a78d6", penwidth=2];
+l0_0 -> m0;
+l0_1 [label="Repo
+#7655", fillcolor="#fbefc9", style="filled,dashed"];
+l0_1 -> m0;
+m1 [label="Issue
+#16824", fillcolor="#d9f0e4"];
+m1 -> root;
+l1_0 [label="User
+#2169", fillcolor="#cde2fb", style="filled,dashed", color="#2a78d6", penwidth=2];
+l1_0 -> m1;
+l1_1 [label="Repo
+#3439", fillcolor="#fbefc9", style="filled,dashed"];
+l1_1 -> m1;
+m2 [label="PR
+#37599", fillcolor="#fde3d8"];
+m2 -> root;
+l2_0 [label="User
+#2169", fillcolor="#cde2fb", style="filled,dashed", color="#2a78d6", penwidth=2];
+l2_0 -> m2;
+m3 [label="Repo
+#1712", fillcolor="#fbefc9"];
+m3 -> root;
+l3_0 [label="User
+#1164", fillcolor="#cde2fb", style="filled,dashed"];
+l3_0 -> m3;
+l3_1 [label="User
+#1421", fillcolor="#cde2fb", style="filled,dashed"];
+l3_1 -> m3;
+l3_2 [label="User
+#2169", fillcolor="#cde2fb", style="filled,dashed", color="#2a78d6", penwidth=2];
+l3_2 -> m3;
+m4 [label="Repo
+#7655", fillcolor="#fbefc9"];
+m4 -> root;
+l4_0 [label="User
+#1224", fillcolor="#cde2fb", style="filled,dashed"];
+l4_0 -> m4;
+l4_1 [label="User
+#2169", fillcolor="#cde2fb", style="filled,dashed", color="#2a78d6", penwidth=2];
+l4_1 -> m4;
+l4_2 [label="PR
+#32858", fillcolor="#fde3d8", style="filled,dashed"];
+l4_2 -> m4;
+{rank=same; m0; m1; m2; m3; m4;}
+}
