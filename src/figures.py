@@ -905,6 +905,32 @@ REL_LABEL = {"opens_pr": "opens", "opens_issue": "opens", "comments": "comments"
              "review_comments": "review-comments", "pushes": "pushes", "pr_in": "in", "issue_in": "in"}
 
 
+def draw_neighborhood(ax, pos, edges, me, first, fontsize=10.5):
+    """Circles (filled by node type; target thick blue, 2-hop dashed) and labeled edges."""
+    def label(typ, i):
+        return f"{NODE_STYLE[typ][0]}\n#{i}"
+    for (a, b), (k, age) in edges.items():
+        (x0, y0), (x1, y1) = pos[a], pos[b]
+        ax.plot([x0, x1], [y0, y1], color=MUTED, linewidth=1.2, zorder=1)
+        ra, rb = (0.6 if a == me else 0.5), (0.6 if b == me else 0.5)   # middle of the visible segment
+        f = (ra + (np.hypot(x1 - x0, y1 - y0) - ra - rb) / 2) / np.hypot(x1 - x0, y1 - y0)
+        ax.text(x0 + f * (x1 - x0), y0 + f * (y1 - y0), f"{REL_LABEL[k]}, {age:.0f} d", fontsize=fontsize - 1,
+                color=INK2, ha="center", va="center", zorder=2,
+                bbox=dict(boxstyle="round,pad=0.12", fc=SURFACE, ec="none"))
+    for n, (x, y) in pos.items():
+        hop = 0 if n == me else (1 if n in first else 2)
+        ax.add_patch(plt.Circle((x, y), 0.6 if hop == 0 else 0.5, facecolor=NODE_STYLE[n[0]][1], zorder=3,
+                                edgecolor=BLUE if hop == 0 else INK2, linewidth=2.4 if hop == 0 else 1.1,
+                                linestyle="--" if hop == 2 else "-"))
+        ax.text(x, y, label(*n), fontsize=fontsize if hop else fontsize + 1.5, ha="center", va="center", zorder=4,
+                fontweight="bold" if hop == 0 else "normal")
+    xs, ys = [x for x, _ in pos.values()], [y for _, y in pos.values()]
+    ax.set_xlim(min(xs) - 0.8, max(xs) + 0.8)
+    ax.set_ylim(min(ys) - 0.75, max(ys) + 0.75)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+
 def fig_gnn_neighborhood(data, out, user=2169, week="2026-11-08"):
     """Node-level view of the GNN for one real test user: the user's 2-hop neighborhood in the graph at
     week t (gnn_neighborhood.png) and the computation tree that 2 message-passing layers build from it
@@ -963,25 +989,7 @@ def fig_gnn_neighborhood(data, out, user=2169, week="2026-11-08"):
     xs, ys = [x for x, _ in pos.values()], [y for _, y in pos.values()]
     w, h = max(xs) - min(xs) + 1.6, max(ys) - min(ys) + 1.5
     fig, ax = plt.subplots(figsize=(0.7 * w, 0.7 * h))
-    for (a, b), (k, age) in edges.items():
-        (x0, y0), (x1, y1) = pos[a], pos[b]
-        ax.plot([x0, x1], [y0, y1], color=MUTED, linewidth=1.2, zorder=1)
-        ra, rb = (0.6 if a == me else 0.5), (0.6 if b == me else 0.5)   # middle of the visible segment
-        f = (ra + (np.hypot(x1 - x0, y1 - y0) - ra - rb) / 2) / np.hypot(x1 - x0, y1 - y0)
-        ax.text(x0 + f * (x1 - x0), y0 + f * (y1 - y0), f"{REL_LABEL[k]}, {age:.0f} d", fontsize=9.5, color=INK2,
-                ha="center", va="center", zorder=2, bbox=dict(boxstyle="round,pad=0.12", fc=SURFACE, ec="none"))
-    for n, (x, y) in pos.items():
-        hop = 0 if n == me else (1 if n in first else 2)
-        r = 0.6 if hop == 0 else 0.5
-        ax.add_patch(plt.Circle((x, y), r, facecolor=NODE_STYLE[n[0]][1], zorder=3,
-                                edgecolor=BLUE if hop == 0 else INK2, linewidth=2.4 if hop == 0 else 1.1,
-                                linestyle="--" if hop == 2 else "-"))
-        ax.text(x, y, label(*n), fontsize=10.5 if hop else 12, ha="center", va="center", zorder=4,
-                fontweight="bold" if hop == 0 else "normal")
-    ax.set_xlim(min(xs) - 0.8, max(xs) + 0.8)
-    ax.set_ylim(min(ys) - 0.75, max(ys) + 0.75)
-    ax.set_aspect("equal")
-    ax.axis("off")
+    draw_neighborhood(ax, pos, edges, me, first)
     save(fig, out, "gnn_neighborhood")
 
     # 2. the computation tree: layer-2 state of the user <- layer-1 states of its neighbors <- their neighbors
@@ -1007,6 +1015,119 @@ def fig_gnn_neighborhood(data, out, user=2169, week="2026-11-08"):
     subprocess.run(["dot", "-Tpng", "-Gdpi=200", str(dot), "-o", str(out / "gnn_computation.png")], check=True)
     print(f"  wrote gnn_neighborhood.png, gnn_computation.png (user #{user}, week {week}: "
           f"{len(hop1)} neighbors, {sum(len(v) for v in hop2.values())} at hop 2)")
+    return {"user": user, "week": week, "t": t, "me": me, "pos": pos, "edges": edges, "first": first}
+
+
+FK_TYPE = {"user_id": "user", "author_id": "user", "reviewer_id": "user", "repo_id": "repo", "pr_id": "pr",
+           "issue_id": "issue"}
+
+
+def fig_tables_to_graph(data, out, nb):
+    """Worked example of the transformation: the real rows of the 8 tables behind one user's 2-hop
+    neighborhood (left) and the graph the GNN gets from them (right). Entity rows become nodes, foreign
+    keys become edges, and the time column becomes the edge age."""
+    from src.gnn import EDGE_WINDOW
+    db, t = data.db, nb["t"]
+    lo = t - pd.Timedelta(days=EDGE_WINDOW)
+    ids = {k: sorted(i for typ, i in nb["pos"] if typ == k) for k in NODE_STYLE}
+
+    def when(x):
+        return "-" if pd.isna(x) else (x + TAIWAN_OFFSET).strftime("%m-%d %H:%M")
+
+    def pick(name, cols, mask, tcol):
+        d = db[name].loc[mask(db[name]), cols].sort_values(tcol)
+        d[tcol] = d[tcol].map(when)
+        return d.astype(str).replace({"<NA>": "-", "nan": "-"})
+
+    pairs = {(a, b) for a, b in nb["edges"]}
+
+    def recent(d, tcol):
+        return (d[tcol] >= lo) & (d[tcol] < t)
+
+    def drawn(d, ucol, typ, col):
+        """Rows whose (user, target) pair is an edge of the drawn neighborhood."""
+        return pd.Series([(("user", int(u)), (typ, int(v))) in pairs if pd.notna(u) and pd.notna(v) else False
+                          for u, v in zip(d[ucol], d[col])], index=d.index)
+
+    users, repos, prs, issues = ids["user"], ids["repo"], ids["pr"], ids["issue"]
+    node_tables = [
+        ("Users", "user", pick("Users", ["user_id", "is_cohort", "first_seen_at"],
+                               lambda d: d["user_id"].isin(users), "first_seen_at")),
+        ("Repositories", "repo", pick("Repositories", ["repo_id", "first_seen_at"],
+                                      lambda d: d["repo_id"].isin(repos), "first_seen_at")),
+        ("PullRequests", "pr", pick("PullRequests", ["pr_id", "repo_id", "author_id", "created_at"],
+                                    lambda d: d["pr_id"].isin(prs), "created_at")),
+        ("Issues", "issue", pick("Issues", ["issue_id", "repo_id", "is_pull_request", "created_at"],
+                                 lambda d: d["issue_id"].isin(issues), "created_at")),
+    ]
+    edge_tables = [
+        ("IssueComments", pick("IssueComments", ["comment_id", "issue_id", "author_id", "created_at"],
+                               lambda d: drawn(d, "author_id", "issue", "issue_id") & recent(d, "created_at"),
+                               "created_at")),
+        ("PRReviews", pick("PRReviews", ["review_id", "pr_id", "reviewer_id", "submitted_at"],
+                           lambda d: drawn(d, "reviewer_id", "pr", "pr_id") & recent(d, "submitted_at"),
+                           "submitted_at")),
+        ("PRReviewComments", pick("PRReviewComments", ["comment_id", "pr_id", "author_id", "created_at"],
+                                  lambda d: drawn(d, "author_id", "pr", "pr_id") & recent(d, "created_at"),
+                                  "created_at")),
+        ("Pushes", pick("Pushes", ["push_id", "user_id", "repo_id", "created_at"],
+                        lambda d: drawn(d, "user_id", "repo", "repo_id") & recent(d, "created_at"),
+                        "created_at")),
+    ]
+    edge_tables = [e for e in edge_tables if len(e[1])]
+
+    fig = plt.figure(figsize=(17, 8.6))
+    H, row_h, gap = 8.6, 0.27, 0.42          # inches
+
+    def draw_table(x, w, y, title, sub, d, own):
+        """Table with its top at y (inches from the top); returns the y below it."""
+        fig.text(x / 17, 1 - y / H, title, fontsize=12, fontweight="bold", color=INK, va="top")
+        fig.text((x + w) / 17, 1 - y / H, sub, fontsize=9.5, color=INK2, va="top", ha="right")
+        y += 0.28
+        ax = fig.add_axes([x / 17, 1 - (y + row_h * (len(d) + 1)) / H, w / 17, row_h * (len(d) + 1) / H])
+        ax.axis("off")
+        colors = []
+        for _ in range(len(d)):
+            colors.append([NODE_STYLE[own][1] if (own and j == 0) else
+                           (NODE_STYLE[FK_TYPE[c]][1] if (c in FK_TYPE and j > 0) or (not own and c in FK_TYPE)
+                            else "#ffffff") for j, c in enumerate(d.columns)])
+        tb = ax.table(cellText=d.values, colLabels=list(d.columns), cellColours=colors, loc="upper left",
+                      cellLoc="center", bbox=[0, 0, 1, 1])
+        tb.auto_set_font_size(False)
+        tb.set_fontsize(9.5)
+        for (r, _), cell in tb.get_celld().items():
+            cell.set_edgecolor(GRID)
+            if r == 0:
+                cell.set_facecolor("#efeeea")
+                cell.set_text_props(fontweight="bold", color=INK2)
+        return y + row_h * (len(d) + 1) + gap
+
+    fig.text(0.006, 0.985, f"From tables to graph: user #{nb['user']} at t = {nb['week']} (Taiwan time), rows seen "
+             f"before t, actions of the last {EDGE_WINDOW} days", fontsize=14, color=INK, va="top")
+    y = 0.6
+    fig.text(0.1 / 17, 1 - y / H, "Entity tables: each row → one node", fontsize=11.5, color=BLUE, va="top")
+    y += 0.35
+    for title, own, d in node_tables:
+        y = draw_table(0.1, 4.6, y, title, "PK → node, FK → edge" if own in ("pr", "issue") else "PK → node", d, own)
+    y = 0.6
+    fig.text(5.0 / 17, 1 - y / H, "Event tables: each row → an edge between its two FKs", fontsize=11.5,
+             color=ORANGE, va="top")
+    y += 0.35
+    for title, d in edge_tables:
+        y = draw_table(5.0, 4.4, y, title, "1 row = 1 action", d, None)
+    fig.text(5.0 / 17, 1 - (y - 0.1) / H,
+             "Several actions on the same pair → one edge,\nwith [age / 56, exp(-age / 7), log(1 + count)];\n"
+             "age = days from the last action to t.\nCell colors: the node type each key points to.\n"
+             + "".join(f"PR #{r.pr_id} has no created_at, so no 'in' edge.\n" for r in node_tables[2][2].itertuples()
+                       if r.created_at == "-"),
+             fontsize=10, color=INK2, va="top")
+    fig.text(9.65 / 17, 0.52, "→", fontsize=46, color=MUTED, ha="center", va="center")
+    ax = fig.add_axes([10.0 / 17, 0.04, 6.9 / 17, 0.86])
+    draw_neighborhood(ax, nb["pos"], nb["edges"], nb["me"], nb["first"], fontsize=11)
+    ax.set_title("the graph the GNN sees (solid = 1 hop, dashed = 2 hops)", fontsize=11.5, color=INK2)
+    handles = [Patch(facecolor=col, edgecolor=INK2, label=name) for name, col in NODE_STYLE.values()]
+    ax.legend(handles=handles, loc="upper right", fontsize=10, frameon=False, ncol=4, bbox_to_anchor=(1.0, 1.0))
+    save(fig, out, "tables_to_graph")
 
 
 def main():
@@ -1050,7 +1171,9 @@ def main():
     scores = [Path(args.ablation), Path(args.hybrid), Path(args.mix)]
     fig_gnn(out, gnn_dir, *scores)
     fig_gnn_arch(data, gnn_dir, out)
-    fig_gnn_neighborhood(data, out)
+    nb = fig_gnn_neighborhood(data, out)
+    if nb:
+        fig_tables_to_graph(data, out, nb)
     fig_relational_compare(out, scores)
     fig_final(out, scores)
     if not args.no_models:

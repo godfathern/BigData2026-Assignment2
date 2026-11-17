@@ -125,6 +125,8 @@ Training is deterministic: the trees use a fixed seed, and the GNN uses a fixed 
   `gnn_neighborhood.png` and `gnn_computation.png` show the GNN at node level for one real test user:
   its 2-hop neighborhood in the graph at Nov 8 (edges in `gnn_neighborhood.csv`) and the computation
   tree of the 2 message-passing layers (needs PyTorch).
+  `tables_to_graph.png` is a worked example of the transformation for that user: the real rows of the
+  tables (entity rows → nodes, event rows → edges between their foreign keys) next to the resulting graph.
 
 This repository contains:
 
