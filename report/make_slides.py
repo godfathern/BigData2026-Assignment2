@@ -4,7 +4,8 @@ Usage (needs python-pptx, which the prediction pipeline itself does not use):
     python report/make_slides.py SKELETON.pptx OUT.pptx
 
 SKELETON.pptx is the course template with its question slides duplicated to 16 pages
-(1 title, 2 for Q1, 3 for Q2, 4 for Q3, 6 for Q4 and the summary). Speaker notes come from
+(1 title, 2 for Q1, 3 for Q2, 4 for Q3, 6 for Q4 and the summary; the third slide is filled
+with a Q2 page and moved after the fourth, so the deck has 1 page for Q1 and 4 for Q2). Speaker notes come from
 report/video_script.md, one section per page ("## Page N").
 """
 import re
@@ -185,17 +186,10 @@ def main(skeleton, out_path):
     text(sl, 5.45, 4.85, 4.1, 0.35, [("Underlined = primary key, FK = foreign key, FK* = known only later. "
                                       "Drawn with Graphviz from SCHEMA.md.", {"size": 9, "color": MUTED})])
 
-    # 3. Q1 coverage
+    # 3 (shown as page 4, after the joins page). Q2 tables -> graph, worked example
     sl = s[2]
-    header(sl, "The period in practice: GH Archive coverage is very uneven")
-    image(sl, FIG / "coverage_heatmap.png", 0.45, TOP, w=9.1)
-    text(sl, 0.45, 3.85, 9.1, 1.3, [
-        "Daily events per activity relative to the median day; a day under 0.2× the median counts as missing (×).",
-        "August: PR-related tables hold about a quarter of a typical week. Aug 30 – Sep 13: 5 to 11× a typical week.",
-        "Push is missing on most days from Oct 26 to Nov 13, so push can only be validated until Oct 4.",
-        ("Consequence: the same user looks more or less active depending on the week, so the model must "
-         "know which weeks are reliable (Question 3).", {"bold": True, "color": NAVY}),
-    ], size=12, bullets=True)
+    header(sl, "From tables to graph: the real rows of one user become the GNN's graph", tag="(3%) Question 2")
+    image(sl, FIG / "tables_to_graph.png", 0.55, TOP, h=4.08)
 
     # 4. Q2 relational joins
     sl = s[3]
@@ -211,7 +205,7 @@ def main(skeleton, out_path):
         "Each is a JOIN + AGGREGATION over the relational entity graph (Lecture 5): the hand-written "
         "version of one GNN message-passing step, over paths of up to 4 hops.",
         "Only rows seen before t.",
-        ("Next page: the same idea, learned by a GNN.", {"bold": True, "color": ORANGE}),
+        ("Next pages: the tables as a graph, and a GNN that learns these joins.", {"bold": True, "color": ORANGE}),
     ], size=11, fill=TINT)
 
     # 5. Q2 GNN + training table
@@ -318,25 +312,26 @@ def main(skeleton, out_path):
         "(push: 1.7×, since many users push every week). The chance falls over 8 weeks.",
     ], size=11)
 
-    # 9. Q3 missing data
+    # 9. Q3 missing data (GH Archive coverage + weekly volume)
     sl = s[8]
-    header(sl, "Temporal data quality: learn only from weeks that have data")
-    image(sl, FIG / "weekly_volume.png", 0.45, TOP, w=5.6)
-    text(sl, 6.25, TOP, 3.3, 4.1, [
-        ("1. Detect", {"bold": True, "color": NAVY, "nobullet": True}),
-        ("Anomaly detection on each daily count series: a day under 0.2× the median day is missing; a week is "
-         "missing if more than 1 day is.", {"nobullet": True}),
-        ("2. Skip", {"bold": True, "color": NAVY, "nobullet": True}),
-        ("Missing weeks are left out of training and scoring for that activity, so missing data is never "
-         "learned as inactivity.", {"nobullet": True}),
-        ("3. Adapt", {"bold": True, "color": NAVY, "nobullet": True}),
-        ("Features say how complete recent weeks were (rate per week with data, volume vs the median), and "
-         "the decision rule scales with last week's volume (Question 4).", {"nobullet": True}),
-    ], size=11)
-    text(sl, 0.45, 4.05, 5.6, 1.1, [
-        ("Even in weeks with data, volume changes by up to 10×, so a raw count from one week is not comparable "
-         "with another week. Grey weeks are skipped for that activity only.", {"size": 11, "color": MUTED}),
-    ])
+    header(sl, "Temporal data quality: GH Archive has gaps, so learn only from weeks with data")
+    image(sl, FIG / "coverage_heatmap.png", 0.45, TOP, w=6.0)
+    image(sl, FIG / "weekly_volume.png", 0.45, 2.95, h=2.27)
+    text(sl, 6.65, TOP, 2.9, 4.1, [
+        ("What GH Archive gives", {"bold": True, "color": NAVY, "nobullet": True, "size": 10.5}),
+        ("Top: events per day vs the median day (× = missing). PR tables hold ~¼ of a normal week in "
+         "August and 5–11× from Aug 30 to Sep 13; push is missing most days Oct 26 – Nov 13.",
+         {"nobullet": True, "after": 6}),
+        ("1. Detect", {"bold": True, "color": NAVY, "nobullet": True, "size": 10.5}),
+        ("A day under 0.2× the median day is missing; a week is missing if more than 1 day is.",
+         {"nobullet": True}),
+        ("2. Skip", {"bold": True, "color": NAVY, "nobullet": True, "size": 10.5}),
+        ("Missing weeks (grey, bottom) are left out of training and scoring for that activity only.",
+         {"nobullet": True}),
+        ("3. Adapt", {"bold": True, "color": NAVY, "nobullet": True, "size": 10.5}),
+        ("Features say how complete recent weeks were, and the decision rule scales with last week's "
+         "volume (Question 4).", {"nobullet": True}),
+    ], size=9.5)
 
     # 10. Q3 validation over time
     sl = s[9]
@@ -473,8 +468,12 @@ def main(skeleton, out_path):
         ("(about 2 minutes; README lists every step)", {"size": 11, "color": MUTED}),
     ])
 
+    ids = prs.slides._sldIdLst                  # tables -> graph right after the joins page
+    moved = ids[2]
+    ids.remove(moved)
+    ids.insert(3, moved)
     n = notes(ROOT / "report" / "video_script.md")
-    for i, sl in enumerate(s, 1):
+    for i, sl in enumerate(prs.slides, 1):
         if i in n:
             sl.notes_slide.notes_text_frame.text = n[i]
     prs.save(out_path)
