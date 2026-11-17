@@ -864,6 +864,36 @@ def fig_gnn(out, gnn_dir, ablation, hybrid, mix=None):
     plt.close(fig)
 
 
+def fig_training_table(data, out, users=(467, 7771), weeks=("2026-09-27", "2026-10-25", "2026-11-08")):
+    """The training table of the final model (Lecture 5: entity, time, label), as the trees and the GNN build it.
+
+    One row per (cohort user, week w) for every week that ends before the test week; label = did the user do
+    the activity in [w, w + 7 days), from rows visible before the test week. A week where GH Archive misses an
+    activity is not a training example for that activity (shown as "-")."""
+    t = TEST_WEEK_START
+    all_weeks = training_weeks(t)
+    cov = {w: week_coverage(data.cov, w) for w in all_weeks}
+    labels = {w: data.labels(w, t) for w in all_weeks}
+    rows = []
+    for u in users:
+        for name in weeks:
+            w = parse_week(name)
+            r = {"user_id": u, "week": name}
+            for a in ACTIVITIES:
+                r[a] = int(labels[w].loc[u, a]) if cov[w][a] else "-"
+            rows.append(r)
+    pd.DataFrame(rows).to_csv(out / "training_table.csv", index=False)
+    stats = []
+    for a in ACTIVITIES:
+        ws = [w for w in all_weeks if cov[w][a]]
+        y = np.concatenate([labels[w][a].to_numpy() for w in ws]) if ws else np.array([])
+        stats.append({"activity": a, "weeks": len(ws), "rows": len(y), "positives": int(y.sum()),
+                      "positive_rate": float(y.mean()) if len(y) else 0.0})
+    pd.DataFrame(stats).to_csv(out / "training_table_stats.csv", index=False)
+    print(f"  wrote training_table.csv ({len(all_weeks)} weeks {week_name(all_weeks[0])}..{week_name(all_weeks[-1])},"
+          f" {len(data.cohort):,} cohort users)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", default=str(ROOT / "docs" / "figures"))
@@ -893,6 +923,7 @@ def main():
     fig_persistence(data, sets, len(data.cohort), out)
     fig_cooccurrence(data, sets, out)
     fig_relational(data, out)
+    fig_training_table(data, out)
     print("result figures")
     fig_validation(out, Path(args.rules))
     fig_per_activity(out, Path(args.rules))

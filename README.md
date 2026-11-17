@@ -119,7 +119,9 @@ Training is deterministic: the trees use a fixed seed, and the GNN uses a fixed 
   activities happen together, the user-repository graph, model vs baseline per week and
   per activity, decision rules, ablations, feature-group importance, ROC curves, log loss
   per boosting round, AUC vs number of training weeks, the pipeline diagram, the GNN graph,
-  its training loss and results, and the final model vs the baseline.
+  its training loss and results, and the final model vs the baseline. It also writes
+  `training_table.csv`: example rows of the final model's training table (one row per user and
+  week, label = did the activity that week, "-" = week missing in GH Archive), and its size per activity.
 
 This repository contains:
 

@@ -214,27 +214,61 @@ def main(skeleton, out_path):
         ("Next page: the same idea, learned by a GNN.", {"bold": True, "color": ORANGE}),
     ], size=11, fill=TINT)
 
-    # 5. Q2 GNN
+    # 5. Q2 GNN + training table
     sl = s[4]
     header(sl, "Learned relations: a GNN on the relational entity graph (Lecture 5)")
-    image(sl, FIG / "gnn_architecture.png", 1.0, TOP, w=8.0)
-    text(sl, 0.45, 4.0, 2.95, 1.2, [
-        ("Graph at each week t", {"bold": True, "color": NAVY, "size": 12}),
-        f"Rows seen before t; actions of the last {meta['edge_window_days']} days become edges, "
-        "with their age as edge features (time encoding).",
-    ], size=10, fill=TINT)
-    text(sl, 3.52, 4.0, 2.95, 1.2, [
-        ("Message passing", {"bold": True, "color": NAVY, "size": 12}),
-        f"2 layers, both edge directions, mean over neighbors per relation, {meta['hidden']} numbers "
-        f"per node; {meta['parameters']:,} weights.",
-    ], size=10, fill=TINT)
-    text(sl, 6.6, 4.0, 2.95, 1.2, [
-        ("Training and use", {"bold": True, "color": NAVY, "size": 12}),
-        f"Trained on weeks Aug 9 – Sep 13 (6 activity outputs), then frozen. Each user's "
-        f"{meta['emb']} embedding numbers become extra tree features.",
-    ], size=10, fill=WARM)
-    text(sl, 0.45, 3.6, 9.1, 0.35, [("Users are split into 2 folds: a user's embedding comes from the model trained on the "
-                                      "other fold, so it never saw that user's labels.", {"size": 10, "color": MUTED})])
+    image(sl, FIG / "gnn_architecture.png", 0.45, TOP, w=6.3)
+    text(sl, 0.45, 3.07, 6.3, 0.35, [("Users are split into 2 folds: a user's embedding comes from the model trained "
+                                      "on the other fold, so it never saw that user's labels.", {"size": 9, "color": MUTED})])
+    cards = [
+        ("Graph at each week t", f"Rows seen before t; actions of the last {meta['edge_window_days']} days become "
+         "edges, with their age as edge features (time encoding).", TINT),
+        ("Message passing", f"2 layers, both edge directions, mean over neighbors per relation, {meta['hidden']} "
+         f"numbers per node; {meta['parameters']:,} weights.", TINT),
+        ("Training and use", f"Trained on weeks Aug 9 – Sep 13, then frozen. Each user's {meta['emb']} embedding "
+         "numbers become extra tree features.", WARM),
+    ]
+    for i, (title, body, fill) in enumerate(cards):
+        text(sl, 6.9, TOP + i * 0.77, 2.65, 0.71, [(title, {"bold": True, "color": NAVY, "size": 10.5, "after": 1}),
+                                                  (body, {"size": 9, "after": 0})], fill=fill)
+
+    # training table (Lecture 5: entity, time, label)
+    tt = pd.read_csv(FIG / "training_table.csv")
+    ts = pd.read_csv(FIG / "training_table_stats.csv").set_index("activity")
+    text(sl, 0.45, 3.47, 6.0, 0.25, [("Training table: one row per (user, week w), label = did it in [w, w + 7 days)",
+                                      {"bold": True, "color": NAVY, "size": 10.5})])
+    hdr = ["User", "Week w", "Open PR", "Open issue", "Comment", "Review", "Rev. comm.", "Push"]
+    tbl = sl.shapes.add_table(len(tt) + 1, len(hdr), Inches(0.45), Inches(3.74), Inches(6.0), Inches(1.4)).table
+    widths = [0.6, 0.95, 0.75, 0.85, 0.75, 0.7, 0.85, 0.55]
+    for j, wd in enumerate(widths):
+        tbl.columns[j].width = Inches(wd * 6.0 / sum(widths))
+    for i in range(len(tt) + 1):
+        tbl.rows[i].height = Inches(0.2)
+        vals = hdr if i == 0 else [f"#{tt.iloc[i - 1]['user_id']}", tt.iloc[i - 1]["week"]] + \
+            [str(tt.iloc[i - 1][a]) for a in tt.columns[2:]]
+        for j, v in enumerate(vals):
+            c = tbl.cell(i, j)
+            c.text = v
+            c.margin_left = c.margin_right = Inches(0.03)
+            c.margin_top = c.margin_bottom = Inches(0.01)
+            for para in c.text_frame.paragraphs:
+                para.alignment = PP_ALIGN.CENTER
+                for run in para.runs:
+                    run.font.size = Pt(9); run.font.name = FONT; run.font.bold = i == 0
+                    run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF) if i == 0 else (MUTED if v == "-" else INK)
+            c.fill.solid()
+            c.fill.fore_color.rgb = NAVY if i == 0 else (TINT if (i - 1) // 3 == 0 else RGBColor(0xFF, 0xFF, 0xFF))
+    n_users = ts.loc["open_pr", "rows"] // ts.loc["open_pr", "weeks"]
+    text(sl, 6.6, 3.56, 2.95, 1.6, [
+        ("Final model's training table", {"bold": True, "color": NAVY, "size": 10.5, "after": 2}),
+        (f"{n_users:,} cohort users × weeks Aug 9 – Nov 15, labels from rows seen before the test week.",
+         {"size": 9, "after": 2}),
+        (f"\"-\" = GH Archive misses that activity that week: not a training row. Push keeps "
+         f"{ts.loc['push', 'weeks']} weeks ({ts.loc['push', 'rows']:,} rows, {ts.loc['push', 'positive_rate']:.0%} "
+         f"positive); open issue {ts.loc['open_issue', 'weeks']} weeks ({ts.loc['open_issue', 'positive_rate']:.1%} "
+         "positive).", {"size": 9, "after": 2}),
+        ("The GNN uses the same table, weeks Aug 9 – Sep 13.", {"size": 9, "after": 0}),
+    ], fill=TINT)
 
     # 6. Q2 result
     sl = s[5]
