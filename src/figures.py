@@ -553,15 +553,15 @@ digraph joins {
   node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, color="#8a8984",
          fillcolor="#ffffff", fontcolor="#0b0b0b", margin="0.14,0.07"];
   edge  [color="#52514e", penwidth=1.3, arrowsize=0.7, fontname="Helvetica", fontsize=10, fontcolor="#52514e"];
-  u     [label="Users\n(user u)", fillcolor="#cde2fb"];
-  act   [label="u's events in 6 tables\nPullRequests · Issues · IssueComments\nPRReviews · PRReviewComments · Pushes"];
+  u     [label="Users\n(the user)", fillcolor="#cde2fb"];
+  act   [label="the user's events in 6 tables\nPullRequests · Issues · IssueComments\nPRReviews · PRReviewComments · Pushes"];
   repo  [label="Repositories", fillcolor="#cde2fb"];
   oth   [label="other users' events\nin the same repositories"];
-  own   [label="Repositories owned by u"];
-  mine  [label="u's PRs and issues"];
+  own   [label="Repositories owned\nby the user"];
+  mine  [label="the user's PRs and issues"];
   fb    [label="comments and reviews\nby others on them"];
   f1 [shape=note, fillcolor="#fde3d8", label="repos worked in (all, 28 d)"];
-  f2 [shape=note, fillcolor="#fde3d8", label="others' activity in u's repos (7 d)\nper activity, max repo, active co-workers"];
+  f2 [shape=note, fillcolor="#fde3d8", label="others' activity in the user's repos (7 d)\nper activity, max repo, active co-workers"];
   f3 [shape=note, fillcolor="#fde3d8", label="owned repos, others' activity there (7 d)"];
   f4 [shape=note, fillcolor="#fde3d8", label="open PRs / issues (56 d), merged PRs (28 d)\nassigned open issues"];
   f5 [shape=note, fillcolor="#fde3d8", label="feedback received (7 d, 28 d)"];
