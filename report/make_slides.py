@@ -118,7 +118,8 @@ def notes(path):
         m = re.match(r"## Page (\d+)", line)
         if m:
             cur = int(m.group(1)); out[cur] = []
-        elif cur and not line.startswith("#"):
+        elif cur and not line.startswith("#") and line.strip():
+            line = re.sub(r"^> 👉 \*\*Do:\*\* ", "Do: ", line).strip("*")   # plain text in the notes
             out[cur].append(line)
     return {k: "\n".join(v).strip() for k, v in out.items()}
 
